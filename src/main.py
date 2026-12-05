@@ -18,7 +18,7 @@ Command-line arguments:
 - --base-seed SEED
 - --lang-name LANGUAGE_KEY
 - --property PROPERTY_LABEL
-- --run-mode {"train and evaluate","tuning","inspection"}
+- --run-mode {"train and evaluate","tuning","inspection","interpretability"} (interpretability: audio only)
 - --pred-log {vowel_only_error,consonant_vowel_error,all_correct_syll}
 - --device {cpu,cuda}
 - --resume-model-file PATH_TO_CHECKPOINT
@@ -121,7 +121,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--run-mode",
         choices=("train and evaluate", "tuning", "inspection", "interpretability"),
         default=None,
-        help="Override hp.run_mode.",
+        help="Override hp.run_mode; interpretability is available for audio models only.",
     )
     parser.add_argument(
         "--pred-log",

@@ -319,7 +319,7 @@ def audio(trial_num: str, runs: range, resume_model_file: Optional[str] = None) 
                     rep.evaluate_embedding()
                     rep.evaluate_audio_embedding(test_dataloader, eval_epoch=hp.n_epochs - 1)
                 else:
-                    rep.evaluate_representations(test_dataloader)
+                    rep.evaluate_representations(test_dataloader, eval_epoch=hp.n_epochs - 1)
 
 
 def run_experiment(

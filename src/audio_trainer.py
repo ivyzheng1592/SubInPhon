@@ -11,6 +11,7 @@ import torch.nn as nn
 import utils
 import re
 import hyper_params as hp
+from audio_interpretability import evaluate_representations
 
 
 class AudioTrainer:
@@ -414,17 +415,14 @@ class AudioTrainer:
     def evaluate_representations(
         self,
         dataloader: Any,
-        eval_epoch: Optional[int] = None,
-        report_file: Optional[str] = None,
-    ) -> Any:
-        from audio_interpretability import evaluate_representations
-
-        epoch = hp.n_epochs - 1 if eval_epoch is None else eval_epoch
-        checkpoint = os.path.join(
+        eval_epoch: int = hp.n_epochs - 1,
+        report_file: str = hp.interpretability_report,
+    ) -> None:
+        model_file = os.path.join(
             self.recorder.model_dir,
-            self.recorder.run_root + "_epoch" + str(epoch) + "_seq2seq.pth",
+            self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth",
         )
-        return evaluate_representations(
-            self.seq2seq, self.recorder, dataloader, checkpoint,
-            hp.interpretability_report if report_file is None else report_file,
+        evaluate_representations(
+            self.seq2seq, self.recorder, dataloader, model_file,
+            report_file,
         )

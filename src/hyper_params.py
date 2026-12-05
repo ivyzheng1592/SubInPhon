@@ -98,7 +98,7 @@ lang_name = "EnglishBH_shortened"
 property = ""
 directionality = ["l2r", "r2l"]
 conditions = ["harmony", "disharmony"]
-# Run mode options: "train and evaluate", "tuning", "inspection"
+# Run mode options: "train and evaluate", "tuning", "inspection", "interpretability" (audio only)
 run_mode = "train and evaluate"
 # Prediction logging mode options: "vowel_only_error", "consonant_vowel_error", "all_correct_syll"
 pred_log = "vowel_only_error"

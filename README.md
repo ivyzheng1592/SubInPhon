@@ -36,7 +36,7 @@ The same high-level loop is used across text, feature, and audio experiments, wi
 - `src/text_network.py`, `src/feature_network.py`: Bahdanau seq2seq models for text and feature experiments
 - `src/audio_network_t1.py`: audio seq2seq model based on Google Translatotron 1
 - `src/audio_network_t2.py`: audio seq2seq model based on Google Translatotron 2
-- `src/text_trainer.py`, `src/audio_trainer.py`: training, evaluation, checkpoint loading, and inspection
+- `src/text_trainer.py`, `src/audio_trainer.py`: training, evaluation, checkpoint loading, inspection, and audio interpretability
 - `src/text_recorder.py`, `src/audio_recorder.py`: accuracy/prediction logging and plot bookkeeping
 - `src/utils.py`: plotting and file-saving helpers
 - `misc/`: helper scripts outside the main experiment pipeline
@@ -101,8 +101,9 @@ The text, feature, and audio experiments used the following settings:
 - `train and evaluate`: train on the train split and evaluate on the test split each epoch.
 - `tuning`: train on the train split and evaluate on the validation split each epoch.
 - `inspection`: skip training and inspect existing checkpoints.
+- `interpretability` (audio only): skip training and other inspection; extract final-checkpoint vowel representations for classification and RSA.
 
-Training is followed by attention and embedding inspection. Inspection mode requires the original trial ID, matching settings, and saved checkpoints in the expected output directories.
+Training is followed by attention and embedding inspection. Inspection and interpretability modes require the original trial ID, matching settings, and saved checkpoints in the expected output directories.
 
 Use `--resume-model-file PATH` to continue training from a saved model. It restores weights and the next epoch number, but not optimizer state; `--n-epochs` is the total epoch limit.
 
@@ -120,11 +121,11 @@ Use `--resume-model-file PATH` to continue training from a saved model. It resto
 - `--base-seed INT`
 - `--lang-name LANGUAGE_KEY`
 - `--property PROPERTY_LABEL`
-- `--run-mode {"train and evaluate","tuning","inspection"}`
+- `--run-mode {"train and evaluate","tuning","inspection","interpretability"}` (interpretability: audio only)
 - `--pred-log {vowel_only_error,consonant_vowel_error,all_correct_syll}`
 - `--device {cpu,cuda}`
 - `--resume-model-file PATH`
-- `--run-mode interpretability` (audio only): classify underlying vowel backness/height from final-checkpoint vowel representations; `hp.interpretability_report` sets one shared T1/T2 HTML with condition accuracies averaged across runs and trials, individual vowel RDMs, and representation-to-baseline RSA averaged across runs in model × condition panels.
+- `--run-mode interpretability` (audio only): classify underlying vowel backness/height from final-checkpoint vowel representations; `hp.interpretability_report` sets one shared T1/T2 HTML with condition accuracies averaged across runs and trials, individual vowel RDMs, and representation-to-baseline RSA averaged across runs in model × condition panels; a shared setting selector separates language, property, and direction.
 
 Notes:
 

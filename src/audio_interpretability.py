@@ -1,4 +1,4 @@
-"""Extract final-checkpoint vowel representations for classification and RSA."""
+"""Extract vowel representations from the final model for classification and RSA."""
 
 import base64
 import hashlib
@@ -69,7 +69,7 @@ def _check_test_match(left, right):
 
 
 def _same_run(left, right):
-    return all(left[key] == right[key] for key in ("language", "condition", "direction", "run"))
+    return all(left[key] == right[key] for key in ("language", "condition", "direction", "run")) and left.get("property") == right.get("property")
 
 
 
@@ -204,16 +204,16 @@ def _pool_interval(sequence, interval, acoustic_mask):
     return sequence[left:right][selected].mean(dim=0).numpy()
 
 
-def evaluate_representations(model, recorder, dataloader, checkpoint, report_file):
-    """Extract and classify final-checkpoint vowels without teacher forcing."""
+def evaluate_representations(model, recorder, dataloader, model_file, report_file) -> None:
+    """Extract and classify vowels from the final model without teacher forcing."""
     dataset = recorder.dataset
     architecture = "t2" if hasattr(model, "gaussian_upsample") else "t1"
-    checkpoint = Path(checkpoint).resolve()
-    if not checkpoint.is_file():
-        raise FileNotFoundError(checkpoint)
-    match = re.search(r"_epoch(-?\d+)_seq2seq\.pth$", checkpoint.name)
+    model_file = Path(model_file).resolve()
+    if not model_file.is_file():
+        raise FileNotFoundError(model_file)
+    match = re.search(r"_epoch(-?\d+)_seq2seq\.pth$", model_file.name)
     if match is None:
-        raise ValueError(f"Cannot parse checkpoint epoch: {checkpoint}")
+        raise ValueError(f"Cannot parse model file epoch: {model_file}")
     final_epoch = int(match.group(1))
     indices = _row_indices(dataloader.dataset, dataset)
     if not indices:
@@ -223,7 +223,7 @@ def evaluate_representations(model, recorder, dataloader, checkpoint, report_fil
     report_file = Path(report_file).resolve()
     archive_dir = report_file.parent / (report_file.stem + "_vowels_data")
     current = {"architecture": architecture, "trial": recorder.trial_num, "language": recorder.lang_name,
-               "condition": recorder.condition, "direction": recorder.directionality,
+               "condition": recorder.condition, "direction": recorder.directionality, "property": recorder.property,
                "run": recorder.run_num, "test_stimuli": stimulus_keys}
     for archive in archive_dir.glob("*.npz"):
         with np.load(archive, allow_pickle=False) as saved:
@@ -279,7 +279,7 @@ def evaluate_representations(model, recorder, dataloader, checkpoint, report_fil
         for name, (module, select) in modules.items():
             handles.append(module.register_forward_hook(capture(name, select)))
         print(f"Interpretability epoch {final_epoch}: extracting {len(indices)} test words", flush=True)
-        model.load_state_dict(torch.load(checkpoint, map_location=next(model.parameters()).device, weights_only=True))
+        model.load_state_dict(torch.load(model_file, map_location=next(model.parameters()).device, weights_only=True))
         offset = 0
         dimensions = {}
         with torch.no_grad():
@@ -370,9 +370,9 @@ def evaluate_representations(model, recorder, dataloader, checkpoint, report_fil
         "schema": "final_vowel_classification_v1", "epoch": final_epoch,
         "rsa_schema": "vowel_rsa_v1", "test_stimuli": stimulus_keys,
         "architecture": architecture, "trial": recorder.trial_num,
-        "language": recorder.lang_name, "condition": recorder.condition,
+        "language": recorder.lang_name, "condition": recorder.condition, "property": recorder.property,
         "direction": recorder.directionality, "run": recorder.run_num,
-        "checkpoint": str(checkpoint), "checkpoint_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+        "model_file": str(model_file), "model_file_sha256": hashlib.sha256(model_file.read_bytes()).hexdigest(),
         "teacher_forcing": {"text": 0.0, "audio": 0.0},
         "test_items": len(indices), "included_words": len(metadata) // 2,
         "skipped": skipped, "rows": metadata,
@@ -382,7 +382,7 @@ def evaluate_representations(model, recorder, dataloader, checkpoint, report_fil
                    for name, values in acoustic_vectors.items()})
     rsa = _rsa_run(arrays, metadata)
     archive_dir.mkdir(parents=True, exist_ok=True)
-    identity = {key: info[key] for key in ("architecture", "trial", "language", "condition", "direction", "run")}
+    identity = {key: info[key] for key in ("architecture", "trial", "language", "property", "condition", "direction", "run")}
     archive = archive_dir / (hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20] + ".npz")
     with tempfile.NamedTemporaryFile(dir=archive_dir, suffix=".npz", delete=False) as temporary:
         temporary_path = Path(temporary.name)
@@ -397,11 +397,6 @@ def evaluate_representations(model, recorder, dataloader, checkpoint, report_fil
         temporary_path.unlink(missing_ok=True)
     write_report(archive_dir, report_file)
     print(f"Interpretability: final epoch {final_epoch}, {info['included_words']}/{len(indices)} words classified; {report_file}")
-    return {
-        "report": str(report_file), "archive": str(archive),
-        "included_words": info["included_words"], "skipped_words": len(skipped),
-        "epoch": final_epoch, "split_id": split["split_id"],
-    }
 
 
 def _mean_scores(groups, representation, task, architecture, condition):
@@ -439,9 +434,41 @@ def write_report(archive_dir, report_file):
                 group["vectors"] = {name: saved[name].copy() for name in (*REPRESENTATIONS, "input_acoustic", "target_acoustic", "predicted_acoustic")}
                 group["rsa"] = json.loads(str(saved["rsa"].item()))
             groups.append(group)
+    settings = sorted({(group["info"]["language"], group["info"].get("property"), group["info"]["direction"])
+                       for group in groups}, key=lambda setting: tuple(str(value) for value in setting))
+    options, sections = [], []
+    for index, setting in enumerate(settings):
+        selected = [group for group in groups if
+                    (group["info"]["language"], group["info"].get("property"), group["info"]["direction"]) == setting]
+        language, property_name, direction = setting
+        property_label = "not recorded in legacy cache" if property_name is None else property_name or "none"
+        label = f"{language} · property: {property_label} · {direction}"
+        options.append(f'<option value="setting-{index}">{html.escape(label)}</option>')
+        document = _report_document(selected, f"setting-{index}-")
+        content = document[document.index("<h1>"):].removesuffix("</html>")
+        sections.append(f'<article id="setting-{index}"{ " hidden" if index else ""}>{content}</article>')
+    document = '''<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Vowel classification and RSA</title>
+<style>body{font:15px system-ui;margin:28px;color:#202630;background:#f7f8fa}section{background:white;margin:24px 0}
+p{max-width:1000px;line-height:1.6}table{border-collapse:collapse}td,th{padding:8px;border:1px solid #ccd2da;text-align:left}
+pre{white-space:pre-wrap}.table{overflow-x:auto}article[hidden]{display:none}select{padding:6px}</style>
+<label>Analysis setting <select id="analysis-setting">__OPTIONS__</select></label>
+<p>Runs and trials are averaged only within the selected language, property, and direction.
+Legacy caches without property metadata are kept in a separate setting; rerun extraction to record their property.</p>
+<script>__PLOTLY__</script>__SECTIONS__
+<script>document.getElementById('analysis-setting').addEventListener('change',event=>{
+ document.querySelectorAll('article[id^="setting-"]').forEach(section=>{section.hidden=section.id!==event.target.value});
+ window.dispatchEvent(new Event('resize'));
+});</script></html>'''
+    document = document.replace("__OPTIONS__", "".join(options)).replace("__PLOTLY__", get_plotlyjs()).replace("__SECTIONS__", "".join(sections))
+    Path(report_file).parent.mkdir(parents=True, exist_ok=True)
+    Path(report_file).write_text(document, encoding="utf-8")
+
+
+def _report_document(groups, id_prefix):
     groups.sort(key=lambda group: (group["info"]["architecture"], group["info"]["condition"],
                                    str(group["info"]["trial"]), group["info"]["run"]))
-    rsa_html = _rsa_report(groups)
+    rsa_html = _rsa_report(groups, id_prefix)
     conditions = sorted({group["info"]["condition"] for group in groups})
     plots = []
     columns = [(architecture, feature) for architecture in ("t1", "t2") for feature in ("backness", "height")]
@@ -475,7 +502,7 @@ def write_report(archive_dir, report_file):
                 figure.update_xaxes(categoryorder="array", categoryarray=conditions, row=row, col=column)
         figure.update_layout(title=f"{position}: underlying vowel classification", height=1450, barmode="group", template="plotly_white",
                              margin=dict(t=130, b=50, l=70, r=260), legend=dict(orientation="h", y=1.06))
-        plots.append(figure.to_html(full_html=False, include_plotlyjs=False, div_id=f"classification-{position}",
+        plots.append(figure.to_html(full_html=False, include_plotlyjs=False, div_id=f"{id_prefix}classification-{position}",
                                     config={"responsive": True, "displaylogo": False}))
     rows = []
     for group in groups:
@@ -490,25 +517,24 @@ def write_report(archive_dir, report_file):
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Vowel classification and RSA</title>
 <style>body{font:15px system-ui;margin:28px;color:#202630;background:#f7f8fa}section{background:white;margin:24px 0}
 p{max-width:1000px;line-height:1.6}table{border-collapse:collapse}td,th{padding:8px;border:1px solid #ccd2da;text-align:left}
-pre{white-space:pre-wrap} .table{overflow-x:auto}</style><h1>Final-checkpoint vowel classification and RSA</h1>
+pre{white-space:pre-wrap} .table{overflow-x:auto}</style><h1>Final-model vowel classification and RSA</h1>
 <p>Each classification figure shows one vowel position, with five representation rows and four columns: T1 backness, T1 height, T2 backness, T2 height. Bars show the arithmetic mean of per-run balanced accuracies
 for each condition across all included trials. Error bars show ±1 sample standard deviation across runs (available with at least two scores). Classifiers are fitted separately for each run and condition using fixed five-fold
 word-type cross-validation within the original test set. Repeated underlying words share a fold; standardization is fitted on training folds only.
 The classifier is L2 logistic regression (C=1, balanced class weights). The dotted line marks chance (0.5).
 Hover over bars for contributing run scores and counts. Unavailable scores are excluded from means; missing results have no bar.</p>
-<p>Only the requested final checkpoint is loaded, without text or audio teacher forcing. Each vowel predicts its own underlying
+<p>Only the requested final model file is loaded, without text or audio teacher forcing. Each vowel predicts its own underlying
 backness or height. Acoustic vectors are averaged over reference vowel intervals after excluding -100 padding frames;
 decoder vectors use reference target-text vowel positions. Reference locations are also used for incorrect predictions.
-T1/T2 trials need not have matching identifiers. No direction selector is used.</p>
+T1/T2 trials need not have matching identifiers. The setting selector keeps language, property, and direction separate.</p>
 <script>__PLOTLY__</script>__PLOTS____RSA__
 <h2>Included runs</h2><div class="table"><table><thead><tr><th>Model</th><th>Trial</th><th>Language</th><th>Condition</th><th>Run</th>
 <th>Epoch</th><th>Included / test words</th><th>Split ID</th></tr></thead><tbody>__ROWS__</tbody></table></div>
 <details><summary>Excluded words</summary><pre>__EXCLUDED__</pre></details></html>'''
-    document = document.replace("__PLOTLY__", get_plotlyjs()).replace("__PLOTS__", "".join(f"<section>{plot}</section>" for plot in plots))
+    document = document.replace("__PLOTLY__", "").replace("__PLOTS__", "".join(f"<section>{plot}</section>" for plot in plots))
     document = document.replace("__RSA__", rsa_html)
     document = document.replace("__ROWS__", "".join(rows)).replace("__EXCLUDED__", html.escape("\n".join(excluded) or "None"))
-    Path(report_file).parent.mkdir(parents=True, exist_ok=True)
-    Path(report_file).write_text(document, encoding="utf-8")
+    return document
 
 
 def _vowel_rdms(vectors, rows, position):
@@ -573,7 +599,7 @@ def _packed_vectors(values):
     return {"shape": list(values.shape), "data": base64.b64encode(values.tobytes()).decode("ascii")}
 
 
-def _rsa_report(groups):
+def _rsa_report(groups, id_prefix=""):
     available = [group for group in groups if "rsa" in group]
     if not available:
         return "<h2>Vowel RSA</h2><p>No RSA results yet. Run interpretability for both architectures to collect the new baselines.</p>"
@@ -608,7 +634,7 @@ def _rsa_report(groups):
                              margin=dict(l=230, r=110, b=150),
                              coloraxis=dict(cmin=-1, cmax=1, colorscale="RdBu", reversescale=True,
                                             colorbar=dict(title="Spearman rho")))
-        plots.append(figure.to_html(full_html=False, include_plotlyjs=False, div_id=f"rsa-{position}",
+        plots.append(figure.to_html(full_html=False, include_plotlyjs=False, div_id=f"{id_prefix}rsa-{position}",
                                     config={"responsive": True}))
     display = []
     diagnostics = []
@@ -668,6 +694,9 @@ function renderRdm(){
 }
 ['rdm-run','rdm-vowel','rdm-kind'].forEach(id=>rdmById(id).addEventListener('change',renderRdm));renderRdm();
 </script>'''
+    for name in ("rdm-run", "rdm-vowel", "rdm-kind", "rdm-status", "individual-rdm"):
+        viewer = viewer.replace(name, id_prefix + name)
+    viewer = viewer.replace("<script>", "<script>(()=>{").replace("</script>", "})();</script>")
     viewer = viewer.replace("__RDM_DATA__", payload).replace("__RDM_NAMES__", names)
     description = '''<h2>Vowel RSA</h2><p>RSA correlates the upper triangles of RDMs using Spearman correlation.
 Input/target/predicted backness and input/target/postnet-predicted mean spectra form six baselines; predicted baselines belong to the selected model.
