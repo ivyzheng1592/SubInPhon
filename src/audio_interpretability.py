@@ -25,7 +25,8 @@ from torch.utils.data import DataLoader, Subset
 import hyper_params as hp
 
 
-SCHEMA = "vowel_classification_v3_cross_vowel"
+SCHEMA = "vowel_classification_v4_timeline"
+ACOUSTIC_STEPS = 21
 REPRESENTATIONS = {
     "encoder_l1_forward": "Encoder layer 1 · forward",
     "encoder_l1_backward": "Encoder layer 1 · backward",
@@ -91,50 +92,79 @@ def _classification_split(recorder, indices):
     return targets, folds, manifest
 
 
+def _probe(values, targets, folds, seed):
+    valid = np.isfinite(values).all(axis=1) & (folds >= 0) & (targets >= 0).all(axis=1)
+    predictions = np.full(targets.shape, -1, dtype=int)
+    folds_used = np.zeros(4, dtype=int)
+    for fold in range(5):
+        train = valid & (folds != fold)
+        test = valid & (folds == fold)
+        if not train.any() or not test.any():
+            continue
+        scaler = StandardScaler()
+        train_values = scaler.fit_transform(values[train])
+        test_values = scaler.transform(values[test])
+        for task_index in range(4):
+            if len(np.unique(targets[train, task_index])) != 2:
+                continue
+            classifier = LogisticRegression(C=1.0, class_weight="balanced", solver="liblinear",
+                                            max_iter=1000, random_state=seed)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", ConvergenceWarning)
+                classifier.fit(train_values, targets[train, task_index])
+            if any(issubclass(item.category, ConvergenceWarning) for item in caught):
+                continue
+            predictions[test, task_index] = classifier.predict(test_values)
+            folds_used[task_index] += 1
+    results = {}
+    for task_index, task in enumerate(TARGET_FEATURES):
+        evaluated = valid & (predictions[:, task_index] >= 0)
+        labels = targets[evaluated, task_index]
+        score = None
+        if valid.any() and evaluated.sum() == valid.sum() and len(np.unique(labels)) == 2:
+            score = float(balanced_accuracy_score(labels, predictions[evaluated, task_index]))
+        results[task] = {"score": score, "available": int(valid.sum()), "evaluated": int(evaluated.sum()),
+                         "folds_used": int(folds_used[task_index]),
+                         "class_counts": [int((labels == value).sum()) for value in (0, 1)]}
+    return results
+
+
 def _classify_vowels(vectors, rows, targets, folds, seed):
     results = {}
     for name, values in vectors.items():
         results[name] = {}
-        for task in CLASSIFICATION_TASKS:
-            position, _, target, feature = task.split("_")
-            task_index = TARGET_FEATURES.index(f"{target}_{feature}")
-            selected = np.array([i for i, row in enumerate(rows) if row["position"] == position], dtype=int)
+        for source in ("V1", "V2"):
+            selected = np.array([i for i, row in enumerate(rows) if row["position"] == source], dtype=int)
             word_indices = np.array([rows[i]["test_index"] for i in selected], dtype=int)
-            x = values[selected]
-            y = targets[word_indices, task_index]
-            word_folds = folds[word_indices]
-            valid = np.isfinite(x).all(axis=1) & (word_folds >= 0) & (y >= 0)
-            predictions = np.full(len(y), -1, dtype=int)
-            folds_used = 0
-            for fold in range(5):
-                train = valid & (word_folds != fold)
-                test = valid & (word_folds == fold)
-                if not test.any() or len(np.unique(y[train])) != 2:
-                    continue
-                scaler = StandardScaler()
-                train_values = scaler.fit_transform(x[train])
-                test_values = scaler.transform(x[test])
-                classifier = LogisticRegression(
-                    C=1.0, class_weight="balanced", solver="liblinear",
-                    max_iter=1000, random_state=seed,
-                )
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always", ConvergenceWarning)
-                    classifier.fit(train_values, y[train])
-                if any(issubclass(item.category, ConvergenceWarning) for item in caught):
-                    continue
-                predictions[test] = classifier.predict(test_values)
-                folds_used += 1
-            evaluated = valid & (predictions >= 0)
-            score = None
-            if valid.any() and evaluated.sum() == valid.sum() and len(np.unique(y[evaluated])) == 2:
-                score = float(balanced_accuracy_score(y[evaluated], predictions[evaluated]))
-            results[name][task] = {
-                "score": score, "available": int(valid.sum()), "evaluated": int(evaluated.sum()),
-                "folds_used": folds_used,
-                "class_counts": [int((y[evaluated] == value).sum()) for value in (0, 1)],
+            scores = _probe(values[selected], targets[word_indices], folds[word_indices], seed)
+            for target, stats in scores.items():
+                results[name][f"{source}_to_{target}"] = stats
+    return results
+
+
+def _classify_timelines(vectors, words, targets, folds, seed):
+    results = {}
+    for structure in sorted({word["structure"] for word in words}):
+        selected = np.array([i for i, word in enumerate(words) if word["structure"] == structure], dtype=int)
+        results[structure] = {}
+        for name, values in vectors.items():
+            decoder = name.startswith("decoder")
+            steps = len(structure) if decoder else ACOUSTIC_STEPS
+            scores = [_probe(values[selected, step], targets[selected], folds[selected], seed) for step in range(steps)]
+            results[structure][name] = {
+                "timesteps": list(range(1, steps + 1)) if decoder else np.linspace(0, 100, steps).tolist(),
+                "tasks": {task: [score[task] for score in scores] for task in TARGET_FEATURES},
             }
     return results
+
+
+def _normalize_sequence(sequence):
+    if len(sequence) == 0 or not np.isfinite(sequence).all():
+        raise ValueError("Empty or non-finite acoustic timeline")
+    source = np.linspace(0, 1, len(sequence))
+    destination = np.linspace(0, 1, ACOUSTIC_STEPS)
+    return np.column_stack([np.interp(destination, source, sequence[:, dimension])
+                            for dimension in range(sequence.shape[1])]).astype(np.float32)
 
 
 def _row_indices(subset, dataset):
@@ -186,7 +216,8 @@ def _input_manifest(recorder, indices):
         occurrence = counts.get(identity, 0)
         counts[identity] = occurrence + 1
         manifest.append({"key": identity + f"#{occurrence}", "test_index": test_index,
-                         "dataset_index": index, "ur": str(row.ur_string), "source": str(row.ur_var)})
+                         "dataset_index": index, "ur": str(row.ur_string), "source": str(row.ur_var),
+                         "structure": "".join("V" if char in recorder.language.vowel else "C" for char in row.ur_string)})
     return manifest
 
 
@@ -253,7 +284,8 @@ def _capture_hooks(model, captures):
 def _extract_stage(model, recorder, loader, indices, inputs, intervals):
     captures = {name: [] for name in REPRESENTATIONS}
     vectors = {name: [] for name in (*REPRESENTATIONS, "raw_input")}
-    rows, skipped, dimensions = [], {}, {}
+    rows, skipped, dimensions, timelines = [], {}, {}, {}
+    text_steps = max(len(recorder.dataset.annotations.iloc[index].sr_string) for index in indices)
     handles = _capture_hooks(model, captures)
     offset = 0
     try:
@@ -264,6 +296,10 @@ def _extract_stage(model, recorder, loader, indices, inputs, intervals):
                 model(batch, 0.0, 0.0)
                 sequences = {name: torch.cat(values, dim=1) for name, values in captures.items()}
                 dimensions.update({name: value.shape[-1] for name, value in sequences.items()})
+                if not timelines:
+                    timelines = {name: np.full((len(indices), text_steps if name.startswith("decoder") else ACOUSTIC_STEPS, value.shape[-1]),
+                                               np.nan, dtype=np.float32) for name, value in sequences.items()}
+                    timelines["raw_input"] = np.full((len(indices), ACOUSTIC_STEPS, recorder.dataset.n_mels), np.nan, dtype=np.float32)
                 source_mask = batch[1].detach().cpu().ne(-100).any(dim=2).squeeze(1)
                 target_mask = batch[3].detach().cpu().ne(-100).any(dim=2).squeeze(1)
                 for item in range(count):
@@ -278,6 +314,20 @@ def _extract_stage(model, recorder, loader, indices, inputs, intervals):
                             raise ValueError("This analysis requires two vowels per word")
                         source_intervals = _reference_intervals(recorder, row, "ur", intervals)
                         target_intervals = _reference_intervals(recorder, row, "sr", intervals)
+                        target_structure = "".join("V" if char in recorder.language.vowel else "C" for char in row.sr_string)
+                        if target_structure != inputs[test_index]["structure"]:
+                            raise ValueError("Source/target word structures differ")
+                        trajectory = {}
+                        for name, sequence in sequences.items():
+                            if name.startswith("decoder"):
+                                trajectory[name] = sequence[item, :len(row.sr_string)].numpy()
+                                if len(trajectory[name]) != len(row.sr_string) or not np.isfinite(trajectory[name]).all():
+                                    raise ValueError("Invalid decoder timeline")
+                            else:
+                                mask = source_mask[item] if name.startswith("encoder") else target_mask[item]
+                                trajectory[name] = _normalize_sequence(sequence[item][mask].numpy())
+                        trajectory["raw_input"] = _normalize_sequence(
+                            batch[1][item, 0].detach().cpu().transpose(0, 1)[source_mask[item]].numpy())
                         pooled = []
                         for vowel_index, position in enumerate(positions):
                             values = {}
@@ -299,6 +349,8 @@ def _extract_stage(model, recorder, loader, indices, inputs, intervals):
                     except (OSError, ValueError, RuntimeError) as error:
                         skipped[key] = {"key": key, "dataset_index": row_index, "ur": str(row.ur_string), "reason": str(error)}
                         continue
+                    for name, value in trajectory.items():
+                        timelines[name][test_index, :len(value)] = value
                     for vowel_index, values in enumerate(pooled):
                         rows.append({"key": key, "test_index": test_index, "dataset_index": row_index,
                                      "ur": str(row.ur_string), "sr": str(row.sr_string), "position": f"V{vowel_index + 1}",
@@ -312,7 +364,7 @@ def _extract_stage(model, recorder, loader, indices, inputs, intervals):
     dimensions["raw_input"] = recorder.dataset.n_mels
     arrays = {name: np.stack(values).astype(np.float32) if values else np.empty((0, dimensions[name]), dtype=np.float32)
               for name, values in vectors.items()}
-    return arrays, rows, skipped
+    return arrays, rows, skipped, timelines
 
 
 def _save_archive(path, info, arrays):
@@ -374,13 +426,13 @@ def evaluate_representations(model, recorder, dataloader, model_file, report_fil
     previous_weights = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
     previous_mode = model.training
     random_state = random.getstate()
-    stages, stage_rows, skipped, intervals = {}, {}, {}, {}
+    stages, stage_rows, skipped, intervals, timelines = {}, {}, {}, {}, {}
     try:
         model.eval()
         for stage, path in (("final", model_file), ("initial", initial_file)):
             print(f"Interpretability {stage}: extracting {len(indices)} test stimuli", flush=True)
             model.load_state_dict(torch.load(path, map_location=next(model.parameters()).device, weights_only=True))
-            stages[stage], stage_rows[stage], excluded = _extract_stage(model, recorder, loader, indices, inputs, intervals)
+            stages[stage], stage_rows[stage], excluded, timelines[stage] = _extract_stage(model, recorder, loader, indices, inputs, intervals)
             for key, item in excluded.items():
                 skipped.setdefault(key, dict(item, stages=[]))["stages"].append(stage)
     finally:
@@ -395,11 +447,14 @@ def evaluate_representations(model, recorder, dataloader, model_file, report_fil
         if stage == "final":
             info["rows"] = rows
             arrays["raw_input"] = stages[stage]["raw_input"][selected]
+            arrays["raw_timeline"] = timelines[stage]["raw_input"]
         elif rows != info["rows"]:
             raise ValueError("Initial/final vowel ordering differs")
         for name in REPRESENTATIONS:
             arrays[f"{stage}__{name}"] = stages[stage][name][selected]
+            arrays[f"{stage}__timeline__{name}"] = timelines[stage][name]
     info["skipped"] = list(skipped.values())
+    info["timeline_points"] = ACOUSTIC_STEPS
     identity = {key: info[key] for key in ("architecture", "trial", "language", "property", "direction", "condition", "run")}
     archive = archive_dir / (hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20] + ".npz")
     _save_archive(archive, info, arrays)
@@ -444,26 +499,58 @@ def _prepare_scores(groups, archive_dir):
             group["excluded_keys"] = sorted({item["key"] for item in info["inputs"]} - common)
             signature = hashlib.sha256(json.dumps([SCHEMA, group["hash"], sorted(common)]).encode()).hexdigest()
 
-            def compute(group=group, selected=selected, rows=rows):
-                return {stage: _classify_vowels(
-                    {name: group["arrays"][f"{stage}__{name}"][selected] for name in REPRESENTATIONS},
-                    rows, group["arrays"]["targets"], group["arrays"]["folds"], group["info"]["seed"],
-                ) for stage in STAGES}
+            word_indices = np.array(sorted((item["test_index"] for item in info["inputs"] if item["key"] in common),
+                                           key=lambda i: info["inputs"][i]["key"]), dtype=int)
+            words = [info["inputs"][i] for i in word_indices]
+            group["word_indices"] = word_indices
 
-            group["scores"] = _cached_scores(group["path"].with_suffix(".scores.json"), signature, compute)
+            def compute(group=group, selected=selected, rows=rows, word_indices=word_indices, words=words):
+                print(f"Classifying {group['info']['architecture']} / {group['info']['condition']} / run {group['info']['run']}", flush=True)
+                vowel_scores, timeline_scores = {}, {}
+                for stage in STAGES:
+                    vowel_scores[stage] = _classify_vowels(
+                        {name: group["arrays"][f"{stage}__{name}"][selected] for name in REPRESENTATIONS},
+                        rows, group["arrays"]["targets"], group["arrays"]["folds"], group["info"]["seed"],
+                    )
+                    timeline_scores[stage] = _classify_timelines(
+                        {name: group["arrays"][f"{stage}__timeline__{name}"][word_indices] for name in REPRESENTATIONS},
+                        words, group["arrays"]["targets"][word_indices], group["arrays"]["folds"][word_indices], group["info"]["seed"],
+                    )
+                return {"vowels": vowel_scores, "timeline": timeline_scores}
+
+            scores = _cached_scores(group["path"].with_suffix(".scores.json"), signature, compute)
+            group["scores"] = scores["vowels"]
+            group["timeline_scores"] = scores["timeline"]
         selected = reference["selected"]
         raw = reference["arrays"]["raw_input"][selected]
         for group in matched[1:]:
             other = group["arrays"]["raw_input"][group["selected"]]
             if raw.shape != other.shape or not np.allclose(raw, other, rtol=1e-5, atol=1e-5):
                 raise ValueError(f"Raw input vowel spectra do not match for setting/run {key}")
+        word_indices = reference["word_indices"]
+        raw_timeline = reference["arrays"]["raw_timeline"][word_indices]
+        for group in matched[1:]:
+            other = group["arrays"]["raw_timeline"][group["word_indices"]]
+            if raw_timeline.shape != other.shape or not np.allclose(raw_timeline, other, rtol=1e-5, atol=1e-5):
+                raise ValueError(f"Raw input timelines do not match for setting/run {key}")
         identity = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:20]
         signature = hashlib.sha256(json.dumps([SCHEMA, reference["hash"], sorted(common)]).encode()).hexdigest()
-        raw_scores = _cached_scores(Path(archive_dir) / (identity + ".raw_scores.json"), signature, lambda: _classify_vowels(
-            {"raw_input": raw}, [reference["info"]["rows"][i] for i in selected],
-            reference["arrays"]["targets"], reference["arrays"]["folds"], reference["info"]["seed"],
-        )["raw_input"])
-        raw_runs.append({"setting": key[:3], "run": key[3], "scores": raw_scores, "matched_words": len(common)})
+
+        def compute_raw():
+            return {
+                "vowels": _classify_vowels(
+                    {"raw_input": raw}, [reference["info"]["rows"][i] for i in selected],
+                    reference["arrays"]["targets"], reference["arrays"]["folds"], reference["info"]["seed"],
+                )["raw_input"],
+                "timeline": _classify_timelines(
+                    {"raw_input": raw_timeline}, [reference["info"]["inputs"][i] for i in word_indices],
+                    reference["arrays"]["targets"][word_indices], reference["arrays"]["folds"][word_indices], reference["info"]["seed"],
+                ),
+            }
+
+        raw_scores = _cached_scores(Path(archive_dir) / (identity + ".raw_scores.json"), signature, compute_raw)
+        raw_runs.append({"setting": key[:3], "run": key[3], "scores": raw_scores["vowels"],
+                         "timeline_scores": raw_scores["timeline"], "matched_words": len(common)})
     return raw_runs
 
 
@@ -495,7 +582,7 @@ def _setting_plots(groups, raw_runs, prefix):
     plots = []
     for task, title in CLASSIFICATION_TASKS.items():
         opacity = 0.55 if task.endswith("height") else 1.0
-        specs = [[{"rowspan": 9}, {}, {}, {}, {}]] + [[None, {}, {}, {}, {}] for _ in range(8)]
+        specs = [[{}, {}, {}, {}, {}] for _ in range(9)]
         figure = make_subplots(
             rows=9, cols=5, specs=specs, vertical_spacing=0.035, horizontal_spacing=0.035,
             column_titles=["Raw acoustic input"] + [f"{architecture.upper()} · {STAGES[stage]}" for architecture, stage in columns],
@@ -505,8 +592,8 @@ def _setting_plots(groups, raw_runs, prefix):
             if annotation.text in REPRESENTATIONS.values():
                 annotation.update(textangle=0, xanchor="left", font=dict(size=10))
         raw_stats = _aggregate([(f"run {item['run']}", item["scores"][task]["score"]) for item in raw_runs])
-        figure.add_trace(_bar(raw_stats, "Shared input", "#707b88", opacity=opacity), row=1, col=1)
         for row, name in enumerate(REPRESENTATIONS, 1):
+            figure.add_trace(_bar(raw_stats, "Shared input", "#707b88", opacity=opacity), row=row, col=1)
             for column, (architecture, stage) in enumerate(columns, 2):
                 for condition in conditions:
                     matching = [group for group in groups if group["info"]["architecture"] == architecture
@@ -518,10 +605,91 @@ def _setting_plots(groups, raw_runs, prefix):
                 figure.update_xaxes(categoryorder="array", categoryarray=conditions, tickfont=dict(size=9), row=row, col=column)
         figure.update_yaxes(range=[0, 1.12], tickvals=[0, .5, 1])
         figure.update_yaxes(title_text="Balanced accuracy", row=1, col=1)
-        figure.update_layout(title=title, height=2350, barmode="group", template="plotly_white",
-                             margin=dict(t=150, b=70, l=70, r=235), legend=dict(orientation="h", y=1.045))
+        figure.update_layout(title=dict(text=title, x=.5, xanchor="center", y=.985, yanchor="top"),
+                             height=2350, barmode="group", template="plotly_white",
+                             margin=dict(t=200, b=70, l=70, r=235),
+                             legend=dict(orientation="h", x=.5, xanchor="center", y=1.035, yanchor="bottom"))
         plots.append(figure.to_html(full_html=False, include_plotlyjs=False, div_id=prefix + task,
                                     config={"responsive": True, "displaylogo": False}))
+    return "".join(f"<section>{plot}</section>" for plot in plots)
+
+
+def _rgba(color, alpha):
+    return f"rgba({int(color[1:3], 16)},{int(color[3:5], 16)},{int(color[5:7], 16)},{alpha})"
+
+
+def _curve_traces(items, task, x, label, color, dash, legend):
+    stats = [_aggregate([(run, panel["tasks"][task][step]["score"] if panel else None)
+                         for run, panel in items]) for step in range(len(x))]
+    means = [item["mean"] for item in stats]
+    lower = [item["mean"] - item["sd"] if item["sd"] is not None else None for item in stats]
+    upper = [item["mean"] + item["sd"] if item["sd"] is not None else None for item in stats]
+    opacity = .55 if task.endswith("height") else 1.0
+    common = dict(x=x, legendgroup=label, showlegend=False, mode="lines", connectgaps=False)
+    return [
+        go.Scatter(**common, y=lower, line=dict(width=0), hoverinfo="skip"),
+        go.Scatter(**common, y=upper, line=dict(width=0), fill="tonexty",
+                   fillcolor=_rgba(color, .12 * opacity), hoverinfo="skip"),
+        go.Scatter(x=x, y=means, mode="lines", name=label, legendgroup=label, showlegend=legend,
+                   line=dict(color=_rgba(color, opacity), dash=dash, width=2), connectgaps=False,
+                   customdata=[[item["runs"], item["total"], item["sd"], html.escape(item["details"]),
+                                "; ".join(f"{run}: {panel['tasks'][task][step]['evaluated']}/{panel['tasks'][task][step]['available']} words"
+                                          for run, panel in items if panel)] for step, item in enumerate(stats)],
+                   hovertemplate=("Position: %{x}<br>Mean balanced accuracy: %{y:.3f}<br>SD: %{customdata[2]}"
+                                  "<br>Scored runs: %{customdata[0]} / %{customdata[1]}<br>%{customdata[3]}"
+                                  "<br>%{customdata[4]}<extra>%{fullData.name}</extra>")),
+    ]
+
+
+def _timeline_plots(groups, raw_runs, prefix):
+    columns = [("t1", "initial"), ("t1", "final"), ("t2", "initial"), ("t2", "final")]
+    present = {word["structure"] for group in groups for word in group["info"]["inputs"]}
+    structures = [structure for structure in ("VCV", "VCVC", "CVCV") if structure in present]
+    structures += sorted(present - set(structures))
+    conditions = [condition for condition in CONDITION_COLORS if any(group["info"]["condition"] == condition for group in groups)]
+    plots = []
+    acoustic_x = np.linspace(0, 100, ACOUSTIC_STEPS).tolist()
+    for structure in structures:
+        for feature in ("backness", "height"):
+            figure = make_subplots(
+                rows=9, cols=5, vertical_spacing=.035, horizontal_spacing=.035,
+                column_titles=["Raw acoustic input"] + [f"{architecture.upper()} · {STAGES[stage]}" for architecture, stage in columns],
+                row_titles=list(REPRESENTATIONS.values()),
+            )
+            for annotation in figure.layout.annotations:
+                if annotation.text in REPRESENTATIONS.values():
+                    annotation.update(textangle=0, xanchor="left", font=dict(size=10))
+            for row, name in enumerate(REPRESENTATIONS, 1):
+                for vowel, dash in (("V1", "solid"), ("V2", "dash")):
+                    task = f"{vowel}_{feature}"
+                    items = [(f"run {item['run']}", item["timeline_scores"].get(structure, {}).get("raw_input")) for item in raw_runs]
+                    for trace in _curve_traces(items, task, acoustic_x, f"Shared input · {vowel}", "#707b88", dash, row == 1):
+                        figure.add_trace(trace, row=row, col=1)
+                for column, (architecture, stage) in enumerate(columns, 2):
+                    decoder = name.startswith("decoder")
+                    x = list(range(1, len(structure) + 1)) if decoder else acoustic_x
+                    for condition in conditions:
+                        matched = [group for group in groups if group["info"]["architecture"] == architecture
+                                   and group["info"]["condition"] == condition]
+                        items = [(f"{group['info']['trial']} / run {group['info']['run']}",
+                                  group["timeline_scores"][stage].get(structure, {}).get(name)) for group in matched]
+                        for vowel, dash in (("V1", "solid"), ("V2", "dash")):
+                            for trace in _curve_traces(items, f"{vowel}_{feature}", x, f"{condition} · {vowel}",
+                                                       CONDITION_COLORS[condition], dash, row == 1 and column == 2):
+                                figure.add_trace(trace, row=row, col=column)
+                    figure.update_xaxes(title_text="Target phoneme position" if decoder else "Word progress (%)",
+                                        tickvals=x if decoder else [0, 50, 100], title_font=dict(size=9),
+                                        tickfont=dict(size=8), row=row, col=column)
+                figure.update_xaxes(title_text="Input word progress (%)", tickvals=[0, 50, 100],
+                                    title_font=dict(size=9), tickfont=dict(size=8), row=row, col=1)
+                figure.update_yaxes(title_text="Balanced accuracy", title_font=dict(size=9), row=row, col=1)
+            figure.update_yaxes(range=[0, 1.12], tickvals=[0, .5, 1])
+            figure.update_layout(title=dict(text=f"{structure} · underlying vowel {feature} across the word",
+                                            x=.5, xanchor="center", y=.985, yanchor="top"),
+                                 height=2350, template="plotly_white", margin=dict(t=200, b=80, l=70, r=235),
+                                 legend=dict(orientation="h", x=.5, xanchor="center", y=1.035, yanchor="bottom"))
+            plots.append(figure.to_html(full_html=False, include_plotlyjs=False,
+                                        div_id=f"{prefix}{structure}-{feature}", config={"responsive": True, "displaylogo": False}))
     return "".join(f"<section>{plot}</section>" for plot in plots)
 
 
@@ -544,7 +712,8 @@ def write_report(archive_dir, report_file):
         options.append(f'<option value="setting-{index}">{html.escape(label)}</option>')
         selected = [group for group in groups if _setting(group["info"]) == setting]
         raw = [item for item in raw_runs if item["setting"] == setting]
-        plots = _setting_plots(selected, raw, f"setting-{index}-")
+        plots = _setting_plots(selected, raw, f"setting-{index}-vowel-")
+        timelines = _timeline_plots(selected, raw, f"setting-{index}-timeline-")
         rows, excluded = [], []
         for group in selected:
             info = group["info"]
@@ -562,18 +731,22 @@ def write_report(archive_dir, report_file):
         table = """<h2>Included runs</h2><div class="table"><table><thead><tr>
 <th>Model</th><th>Trial</th><th>Condition</th><th>Run</th><th>Final epoch</th><th>Test words</th>
 <th>Common included words</th><th>Excluded words</th><th>Classifier split ID</th></tr></thead><tbody>""" + "".join(rows) + "</tbody></table></div>"
-        sections.append(f'<article id="setting-{index}"{ " hidden" if index else ""}>{plots}{table}'
+        sections.append(f'<article id="setting-{index}"{ " hidden" if index else ""}>'
+                        f'<div data-analysis="vowels">{plots}</div>'
+                        f'<div data-analysis="timeline" hidden>{timelines}</div>{table}'
                         '<details><summary>Excluded words</summary><pre>'
                         + html.escape("\n".join(excluded) or "None") + "</pre></details></article>")
     document = '''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Initial and final vowel classification</title>
 <style>body{font:15px system-ui;margin:28px;color:#202630;background:#f7f8fa}section{background:white;margin:24px 0}
 p{max-width:1100px;line-height:1.6}table{border-collapse:collapse}td,th{padding:8px;border:1px solid #ccd2da;text-align:left}
-pre{white-space:pre-wrap}.table{overflow-x:auto}article[hidden]{display:none}select{padding:6px}</style>
+pre{white-space:pre-wrap}.table{overflow-x:auto}[hidden]{display:none!important}select{padding:6px}</style>
 <h1>Vowel classification: raw input, before training, and final models</h1>
 <label>Analysis setting <select id="analysis-setting">__OPTIONS__</select></label>
+<label>Analysis <select id="analysis-type"><option value="vowels">Vowel-interval analysis</option>
+<option value="timeline">Word-timeline analysis</option></select></label>
 <p>Eight figures use V1 or V2 vowel vectors to predict underlying V1 or V2 backness and height.
-Same-vowel tasks measure segmental information; cross-vowel tasks measure contextual information accessible to the classifier. Each figure has a raw-input column spanning
+Same-vowel tasks measure segmental information; cross-vowel tasks measure contextual information accessible to the classifier. Each figure repeats the raw-input baseline on all
 nine representation rows, followed by T1 before training, T1 final, T2 before training, and T2 final.
 The raw-input baseline is computed once per matched run and shared across architectures and conditions.
 Model panels have separate condition bars. Bars show mean balanced accuracy across runs, with ±1 sample SD when at least two scores are available.
@@ -586,16 +759,27 @@ Repeated underlying words share a fold. Standardization is fitted only on each t
 <p>Both saved models (epoch −1 and the requested final epoch) run without text or audio teacher forcing.
 Encoder forward/backward hidden outputs are separated at both layers; decoder and synthesizer vectors are hidden outputs, not cell states.
 Raw dB mel spectra and encoder vectors use source TextGrid vowel intervals; synthesizer vectors use target intervals.
-Acoustic-timeline vectors are averaged over non-padding frames. Decoder vectors use the reference target vowel positions for each word's structure.
+For vowel-interval analysis, acoustic-timeline vectors are averaged over reference vowel intervals after excluding padding. Decoder vectors use the reference target vowel positions for each word's structure.
 Reference intervals/positions are used even in untrained models, whose activity need not align to the expected vowels.</p>
 <p>Inputs and word folds must match across corresponding conditions/models within each language/property/direction/run.
 Words with segmentation errors or invalid vectors are excluded from all matching comparisons. If a matching run is added later,
 common exclusions and affected scores are recomputed. Only the selected setting is averaged. Different runs may contain different sampled test words.</p>
+<p>Word-timeline analysis fits separate classifiers at each timestep, separately within each word structure.
+Each structure has a backness figure and a height figure. Acoustic sequences exclude padding, then each vector dimension is linearly
+interpolated to 21 positions covering 0–100% of the recording. Source acoustic rows use input timing; synthesis rows use target timing.
+Normalized positions do not guarantee phoneme boundaries align across words. Decoder rows retain reference phoneme positions, excluding SOS/EOS/PAD.
+Four model curves show V1/V2 targets × harmony/disharmony, with solid V1 and dashed V2 lines. The raw input has two shared gray V1/V2 curves.
+Shading shows ±1 sample SD across runs where at least two scores are available. The same word-fold assignments are restricted to each structure;
+folds are not mixed across model stages or representations. Blank points indicate insufficient samples, classes, or valid fits.</p>
 <script>__PLOTLY__</script>__SECTIONS__
-<script>document.getElementById('analysis-setting').addEventListener('change',event=>{
- document.querySelectorAll('article[id^="setting-"]').forEach(section=>{section.hidden=section.id!==event.target.value});
+<script>function selectAnalysis(){
+ const setting=document.getElementById('analysis-setting').value,type=document.getElementById('analysis-type').value;
+ document.querySelectorAll('article[id^="setting-"]').forEach(section=>{section.hidden=section.id!==setting});
+ document.querySelectorAll('[data-analysis]').forEach(section=>{section.hidden=section.dataset.analysis!==type});
  window.dispatchEvent(new Event('resize'));
-});</script></html>'''
+}
+['analysis-setting','analysis-type'].forEach(id=>document.getElementById(id).addEventListener('change',selectAnalysis));
+</script></html>'''
     if not groups:
         sections.append("<p>No results for this analysis version. Run interpretability with both final and epoch −1 model files available.</p>")
     document = document.replace("__OPTIONS__", "".join(options)).replace("__PLOTLY__", get_plotlyjs()).replace("__SECTIONS__", "".join(sections))

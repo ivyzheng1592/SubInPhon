@@ -125,7 +125,7 @@ Use `--resume-model-file PATH` to continue training from a saved model. It resto
 - `--pred-log {vowel_only_error,consonant_vowel_error,all_correct_syll}`
 - `--device {cpu,cuda}`
 - `--resume-model-file PATH`
-- `--run-mode interpretability` (audio only): compare raw dB mel input with nine vowel representations from epoch −1 and final T1/T2 models; `hp.interpretability_report` sets one shared HTML with eight same-vowel/cross-vowel classification figures, run means ±1 SD, and a language/property/direction selector. Both saved models are required. Analysis vectors and classifier scores use the `_vowels_data` cache.
+- `--run-mode interpretability` (audio only): compare raw dB mel input with nine vowel representations from epoch −1 and final T1/T2 models; `hp.interpretability_report` sets one shared HTML with selectable vowel-interval (eight bar figures) and word-timeline analyses (backness/height curves per word structure), repeated raw-input baselines, run means ±1 SD, and a language/property/direction selector. Acoustic timelines use 21 normalized positions; decoder timelines retain phoneme positions. Both saved models are required. Analysis vectors and classifier scores use the `_vowels_data` cache.
 
 Notes:
 
