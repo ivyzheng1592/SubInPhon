@@ -101,7 +101,7 @@ The text, feature, and audio experiments used the following settings:
 - `train and evaluate`: train on the train split and evaluate on the test split each epoch.
 - `tuning`: train on the train split and evaluate on the validation split each epoch.
 - `inspection`: skip training and inspect existing checkpoints.
-- `interpretability` (audio only): skip training and other inspection; extract final-checkpoint vowel representations for classification and RSA.
+- `interpretability` (audio only): skip training and other inspection; compare vowel-feature classification in raw acoustic input and saved epoch −1/final models.
 
 Training is followed by attention and embedding inspection. Inspection and interpretability modes require the original trial ID, matching settings, and saved checkpoints in the expected output directories.
 
@@ -125,7 +125,7 @@ Use `--resume-model-file PATH` to continue training from a saved model. It resto
 - `--pred-log {vowel_only_error,consonant_vowel_error,all_correct_syll}`
 - `--device {cpu,cuda}`
 - `--resume-model-file PATH`
-- `--run-mode interpretability` (audio only): classify underlying vowel backness/height from final-checkpoint vowel representations; `hp.interpretability_report` sets one shared T1/T2 HTML with condition accuracies averaged across runs and trials, individual vowel RDMs, and representation-to-baseline RSA averaged across runs in model × condition panels; a shared setting selector separates language, property, and direction.
+- `--run-mode interpretability` (audio only): compare raw dB mel input with nine vowel representations from epoch −1 and final T1/T2 models; `hp.interpretability_report` sets one shared HTML with eight same-vowel/cross-vowel classification figures, run means ±1 SD, and a language/property/direction selector. Both saved models are required. Analysis vectors and classifier scores use the `_vowels_data` cache.
 
 Notes:
 
