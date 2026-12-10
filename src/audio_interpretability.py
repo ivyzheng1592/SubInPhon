@@ -860,7 +860,7 @@ def _rsa_average(items):
 
 
 def _rsa_heatmap(figure, means, hover, x, y, row=1, column=1):
-    figure.add_trace(go.Heatmap(z=means, x=x, y=y, coloraxis="coloraxis", customdata=hover, hoverongaps=False,
+    figure.add_trace(go.Heatmap(z=means, x=x, y=y, coloraxis="coloraxis", customdata=hover, hoverongaps=False, texttemplate="%{z:.2f}", textfont=dict(size=10),
                                hovertemplate=("%{y}<br>%{x}<br>Mean rho: %{z:.3f}<br>Estimable runs: %{customdata[0]} / %{customdata[1]}"
                                               "<br>SD: %{customdata[2]}<br>%{customdata[3]}<extra></extra>")), row=row, col=column)
     figure.update_yaxes(autorange="reversed", tickfont=dict(size=10), row=row, col=column)
@@ -885,18 +885,69 @@ def _rdm_divisor(group, name):
     return total / pairs if pairs and total > 0 else 1.
 
 
-def _rdm_average(groups, stage, name, feature):
-    preferred = ('front', 'back') if feature == 'backness' else ('high', 'mid', 'low')
-    available = {label for group in groups for label in group['rsa'][stage]['categories'][name][feature]['labels']}
-    labels = sorted(available, key=lambda label: (label.split(' · ')[0],
-                    preferred.index(label.split(' · ')[1]) if label.split(' · ')[1] in preferred else len(preferred), label))
+def _joint_category_distances(values, codes, categories):
+    size = len(categories)
+    sums = np.zeros((size, size))
+    counts = np.zeros((size, size), dtype=np.int64)
+    for start in range(0, len(values), 256):
+        stop = min(start + 256, len(values))
+        distances = cdist(values[start:stop], values)
+        valid = np.ones(distances.shape, dtype=bool)
+        valid[np.arange(stop - start), np.arange(start, stop)] = False
+        pairs = codes[start:stop, None] * size + codes[None, :]
+        sums += np.bincount(pairs[valid], weights=distances[valid], minlength=size * size).reshape(size, size)
+        counts += np.bincount(pairs[valid], minlength=size * size).reshape(size, size)
+    means = np.divide(sums, counts, out=np.full_like(sums, np.nan), where=counts > 0)
+    counts[np.diag_indices_from(counts)] //= 2
+    return dict(labels=categories, means=[[float(v) if np.isfinite(v) else None for v in row] for row in means], pairs=counts.tolist())
+
+
+def _joint_rdms(group):
+    rows = [group['info']['rows'][i] for i in group['selected']]
+    controls = {}
+    for feature in ('backness', 'height'):
+        preferred = ('front', 'back') if feature == 'backness' else ('high', 'mid', 'low')
+        classes = group['info']['split']['classes']
+        levels = sorted(set(classes[f'V1_{feature}']) | set(classes[f'V2_{feature}']),
+                        key=lambda level: (preferred.index(level) if level in preferred else len(preferred), level))
+        combinations = [(first, second) for first in levels for second in levels]
+        categories = [''.join(level[0].upper() for level in pair) for pair in combinations]
+        codes = []
+        for row in rows:
+            pair = tuple(classes[f'{position}_{feature}'][int(group['arrays']['targets'][row['test_index'], TARGET_FEATURES.index(f'{position}_{feature}')])]
+                         for position in ('V1', 'V2'))
+            codes.append(combinations.index(pair))
+        controls[feature] = (np.array(codes, dtype=int), categories)
+    result = {}
+    for stage in STAGES:
+        result[stage] = {}
+        for name in ('raw_input', *REPRESENTATIONS):
+            values = group['arrays']['raw_input'][group['selected']] if name == 'raw_input' else group['arrays'][f'{stage}__{name}'][group['selected']]
+            result[stage][name] = {}
+            for position in ('V1', 'V2'):
+                indices = np.array([i for i, row in enumerate(rows) if row['position'] == position], dtype=int)
+                for feature, (codes, categories) in controls.items():
+                    result[stage][name][f'{position}_{feature}'] = _joint_category_distances(values[indices], codes[indices], categories)
+    return result
+
+
+def _prepare_joint_rdms(groups):
+    for group in groups:
+        common = [(group['info']['rows'][i]['key'], group['info']['rows'][i]['position']) for i in group['selected']]
+        signature = hashlib.sha256(json.dumps(['joint_vowel_categories_v1', group['hash'], common]).encode()).hexdigest()
+        group['joint_rdms'] = _cached_scores(group['path'].with_suffix('.joint_rdms.json'), signature, lambda: _joint_rdms(group))
+
+
+def _rdm_average(groups, stage, name, task):
+    labels = sorted({label for group in groups for label in group['joint_rdms'][stage][name][task]['labels']},
+                    key=lambda label: tuple('FB'.index(char) if char in 'FB' else 'HML'.index(char) for char in label))
     means, hover = [], []
     for first in labels:
         values_row, hover_row = [], []
         for second in labels:
             values, details = [], []
             for group in groups:
-                item = group['rsa'][stage]['categories'][name][feature]
+                item = group['joint_rdms'][stage][name][task]
                 if first not in item['labels'] or second not in item['labels']:
                     continue
                 i, j = item['labels'].index(first), item['labels'].index(second)
@@ -917,94 +968,97 @@ def _rdm_raw_groups(groups):
     return list(runs.values())
 
 
-def _rdm_scale(groups):
+def _rdm_scale(groups, name):
     maximum = 0.
-    for setting in {_setting(group['info']) for group in groups}:
-        selected = [group for group in groups if _setting(group['info']) == setting]
-        sets = [('raw_input', _rdm_raw_groups(selected))]
-        sets += [(name, [group for group in selected if group['info']['architecture'] == architecture and group['info']['condition'] == condition])
-                 for name in REPRESENTATIONS for architecture in ('t1', 't2') for condition in CONDITION_COLORS]
-        for stage in STAGES:
-            for name, matched in sets:
-                for feature in ('backness', 'height'):
-                    _, means, _ = _rdm_average(matched, stage, name, feature)
-                    maximum = max([maximum] + [value for row in means for value in row if value is not None])
+    for stage in STAGES:
+        for position in ('V1', 'V2'):
+            for feature in ('backness', 'height'):
+                _, means, _ = _rdm_average(groups, stage, name, f'{position}_{feature}')
+                maximum = max([maximum] + [value for row in means for value in row if value is not None])
     return maximum or 1.
 
 
-def _rdm_plot(groups, stage, prefix, maximum):
+def _rdm_plot(groups, stage, prefix, position, scales):
     columns = [('t1', 'harmony'), ('t1', 'disharmony'), ('t2', 'harmony'), ('t2', 'disharmony')]
     specs = [[dict(colspan=4), None, None, None, dict(colspan=4), None, None, None]] + [[{} for _ in range(8)] for _ in REPRESENTATIONS]
     figure = make_subplots(rows=10, cols=8, specs=specs, vertical_spacing=.025, horizontal_spacing=.025,
                            row_titles=['Raw acoustic input'] + list(REPRESENTATIONS.values()))
-    def add(name, matched, feature, row, column):
-        labels, means, hover = _rdm_average(matched, stage, name, feature)
-        figure.add_trace(go.Heatmap(z=means, x=labels, y=labels, coloraxis='coloraxis', customdata=hover, hoverongaps=False,
+    def add(name, matched, feature, row, column, maximum):
+        labels, means, hover = _rdm_average(matched, stage, name, f'{position}_{feature}')
+        figure.add_trace(go.Heatmap(z=means, x=labels, y=labels, colorscale='Viridis', zmin=0, zmax=maximum, showscale=False,
+                         texttemplate='%{z:.2f}', textfont=dict(size=9), customdata=hover, hoverongaps=False,
                          hovertemplate='%{y}<br>%{x}<br>Mean normalized distance: %{z:.3f}<br>Runs: %{customdata[0]} / %{customdata[1]}<br>%{customdata[2]}<extra></extra>'), row=row, col=column)
-        figure.update_yaxes(autorange='reversed', tickfont=dict(size=8), row=row, col=column)
-        figure.update_xaxes(tickangle=-45, tickfont=dict(size=8), title_text=feature.capitalize(), title_font=dict(size=10), row=row, col=column)
+        figure.update_yaxes(autorange='reversed', tickfont=dict(size=9), row=row, col=column)
+        figure.update_xaxes(tickfont=dict(size=9), title_text=f'{feature.capitalize()}<br>Scale 0–{maximum:.2f}', title_font=dict(size=9), row=row, col=column)
     raw = _rdm_raw_groups(groups)
     for feature, column in (('backness', 1), ('height', 5)):
-        add('raw_input', raw, feature, 1, column)
+        add('raw_input', raw, feature, 1, column, scales['raw_input'])
     for row, name in enumerate(REPRESENTATIONS, 2):
         for panel, (architecture, condition) in enumerate(columns):
             matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
             for offset, feature in enumerate(('backness', 'height')):
                 column = panel * 2 + offset + 1
-                add(name, matched, feature, row, column)
+                add(name, matched, feature, row, column, scales[(name, architecture, condition)])
                 if row == 2:
                     axis = figure.get_subplot(row, column).xaxis
-                    figure.add_annotation(text=f'{architecture.upper()} {condition}<br>{feature}', x=sum(axis.domain)/2, y=figure.get_subplot(row,column).yaxis.domain[1] + .005,
+                    figure.add_annotation(text=f'{architecture.upper()} {condition}', x=sum(axis.domain)/2, y=figure.get_subplot(row,column).yaxis.domain[1]+.005,
                                           xref='paper', yref='paper', showarrow=False, font=dict(size=10), yanchor='bottom')
     for annotation in figure.layout.annotations:
         if annotation.text in REPRESENTATIONS.values() or annotation.text == 'Raw acoustic input':
             annotation.update(textangle=0, x=-.02, xanchor='right', font=dict(size=10))
-    figure.update_layout(coloraxis=dict(cmin=0, cmax=maximum, colorscale='Viridis', colorbar=dict(title='Normalized<br>distance')))
-    result = _plot_html(figure, f'Run-averaged category RDMs · {STAGES[stage]}', prefix + stage + '-rdms', 3200, left=220, right=110)
-    return result
+    return _plot_html(figure, f'{position} vectors · joint V1–V2 category RDMs · {STAGES[stage]}', prefix+stage+position+'-rdms', 3400, left=220, right=40)
 
 
 def _rsa_summary_plots(groups, pairs, prefix, stage):
     panels = [(architecture, condition) for architecture in ('t1', 't2') for condition in CONDITION_COLORS]
-    titles = [f'{architecture.upper()} · {condition}' for architecture, condition in panels]
-    plots = []
-    figure = make_subplots(rows=2, cols=2, subplot_titles=titles, horizontal_spacing=.28, vertical_spacing=.28)
-    for panel, (architecture, condition) in enumerate(panels):
-        matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+    labels = [f'{architecture.upper()}<br>{condition}' for architecture, condition in panels]
+    def cells(getter):
         means, hover = [], []
         for name in REPRESENTATIONS:
-            cells = [_rsa_average([(f"{group['info']['trial']} / run {group['info']['run']}", group['rsa'][stage]['references'][name][reference]) for group in matched]) for reference in RSA_REFERENCES]
-            means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
-        _rsa_heatmap(figure, means, hover, list(RSA_REFERENCES.values()), list(REPRESENTATIONS.values()), panel//2+1, panel%2+1)
-    plots.append(_rsa_figure_html(figure, f'Token-level neural-to-reference RSA · {STAGES[stage]}', prefix+stage+'-reference', 1250))
+            row = []
+            for architecture, condition in panels:
+                matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+                row.append(_rsa_average([(f"{group['info']['trial']} / run {group['info']['run']}", getter(group, name)) for group in matched]))
+            means.append([item[0] for item in row]); hover.append([item[1] for item in row])
+        return means, hover
+    plots = []
+    figure = make_subplots(rows=2, cols=3, subplot_titles=list(RSA_REFERENCES.values()), horizontal_spacing=.15, vertical_spacing=.24)
+    for panel, reference in enumerate(RSA_REFERENCES):
+        means, hover = cells(lambda group, name: group['rsa'][stage]['references'][name][reference])
+        _rsa_heatmap(figure, means, hover, labels, list(REPRESENTATIONS.values()), panel//3+1, panel%3+1)
+    plots.append(_rsa_figure_html(figure, f'Token-level neural-to-reference RSA · {STAGES[stage]}', prefix+stage+'-reference', 1300))
     figure = make_subplots(rows=1, cols=2, subplot_titles=list(CONDITION_COLORS), horizontal_spacing=.28)
     for column, condition in enumerate(CONDITION_COLORS, 1):
         matched = [pair for pair in pairs if pair['condition'] == condition]
         means, hover = [], []
         for name in REPRESENTATIONS:
-            cells = [_rsa_average([(pair['label'], pair['scores'][stage][name][position]) for pair in matched]) for position in ('V1','V2')]
-            means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
+            scores = [_rsa_average([(pair['label'], pair['scores'][stage][name][position]) for pair in matched]) for position in ('V1','V2')]
+            means.append([item[0] for item in scores]); hover.append([item[1] for item in scores])
         _rsa_heatmap(figure, means, hover, ['V1','V2'], list(REPRESENTATIONS.values()), 1, column)
     plots.append(_rsa_figure_html(figure, f'Corresponding T1–T2 token RDMs · {STAGES[stage]}', prefix+stage+'-cross', 750))
-    for position in ('V1','V2'):
+    for position in ('V1', 'V2'):
         vowels = sorted({vowel for group in groups for vowel in group['rsa'][stage]['within']['raw_input'][position]})
-        figure = make_subplots(rows=2, cols=2, subplot_titles=titles, horizontal_spacing=.28, vertical_spacing=.25)
-        for panel, (architecture, condition) in enumerate(panels):
-            matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
-            means, hover = [], []
-            for name in REPRESENTATIONS:
-                cells = [_rsa_average([(f"{group['info']['trial']} / run {group['info']['run']}",
-                          group['rsa'][stage]['within'][name][position].get(vowel, dict(rho=None,stimuli=0,pairs=0))) for group in matched]) for vowel in vowels]
-                means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
-            _rsa_heatmap(figure, means, hover, [f'/{vowel}/' for vowel in vowels], list(REPRESENTATIONS.values()), panel//2+1, panel%2+1)
-        plots.append(_rsa_figure_html(figure, f'{position}: acoustic RSA within underlying vowel identity · {STAGES[stage]}', prefix+stage+position+'-within', 1250))
+        rows = max(1, (len(vowels)+1)//2)
+        figure = make_subplots(rows=rows, cols=2, subplot_titles=[f'/{vowel}/' for vowel in vowels], horizontal_spacing=.25,
+                               vertical_spacing=min(.12, .5/rows))
+        for panel, vowel in enumerate(vowels):
+            means, hover = cells(lambda group, name: group['rsa'][stage]['within'][name][position].get(vowel, dict(rho=None, stimuli=0, pairs=0)))
+            _rsa_heatmap(figure, means, hover, labels, list(REPRESENTATIONS.values()), panel//2+1, panel%2+1)
+        plots.append(_rsa_figure_html(figure, f'{position}: acoustic RSA within underlying vowel identity · {STAGES[stage]}', prefix+stage+position+'-within', 250+rows*500))
     return ''.join('<section>'+plot+'</section>' for plot in plots)
 
 
-def _rsa_section(groups, pairs, prefix, maximum):
-    intro = """<h2>Representational similarity</h2><p>RDM cells average token-pair Euclidean distances within position × feature categories, excluding self-pairs.
+def _rsa_section(groups, pairs, prefix):
+    scales = {"raw_input": _rdm_scale(_rdm_raw_groups(groups), "raw_input")}
+    scales.update({(name, architecture, condition): _rdm_scale(
+        [group for group in groups if group["info"]["architecture"] == architecture and group["info"]["condition"] == condition], name)
+        for name in REPRESENTATIONS for architecture in ("t1", "t2") for condition in CONDITION_COLORS})
+    intro = """<h2>Representational similarity</h2><p>RDMs use V1 or V2 vectors separately, grouped by the word's joint underlying V1–V2 features.
+Backness axes are FF, FB, BF, BB; height axes are HH, HM, MH, MM (and low categories if present). The first letter describes V1, the second V2.
+Cells average distinct token-pair Euclidean distances; diagonal cells exclude self-pairs. Missing categories remain blank.
 For each representation/run, distances are divided by the mean over all distinct token pairs pooled across initial and final stages (both vowel positions).
-Both stages use the same divisor. Category means are then averaged equally across runs; the same viridis color scale covers all RDMs, settings, and stages.
+Both stages use the same divisor. Category means are then averaged equally across runs. Each representation/model/condition has its own viridis scale,
+shared across its four RDMs and both training stages. Each panel shows its scale range; colors are not comparable across independently scaled representations.
 A normalized distance of 1 equals that representation/run's pooled mean distance. A zero-distance representation remains zero.
 The raw acoustic reference is averaged once per matched run and occupies the first row.</p>
 <p>RSA calculations use unchanged token-level distances and Spearman correlation. V1 neural RDMs use V1 references, and likewise V2.
@@ -1014,7 +1068,7 @@ Constant RDMs and fewer than three tokens are not estimable. Cross-model compari
 If multiple trials share a run number, all matching T1/T2 trial pairs enter the average.</p>
 <p>Within-vowel acoustic RSA is shown separately for each underlying vowel identity and position. It measures shared variation beyond identity; it does not establish causal use.
 Pairwise distances are dependent; no pairwise significance tests are reported. Raw input is excluded from neural RSA heatmap rows.</p>"""
-    contents = {stage: _rdm_plot(groups, stage, prefix, maximum) + _rsa_summary_plots(groups, pairs, prefix, stage) for stage in STAGES}
+    contents = {stage: ''.join(_rdm_plot(groups, stage, prefix, position, scales) for position in ('V1', 'V2')) + _rsa_summary_plots(groups, pairs, prefix, stage) for stage in STAGES}
     return intro + _stage_tabs(contents, prefix)
 
 
@@ -1202,7 +1256,7 @@ def write_report(archive_dir, report_file):
     raw_runs = _prepare_scores(groups, archive_dir)
     rsa_pairs = _prepare_rsa(groups, archive_dir)
     _prepare_abx(groups, raw_runs, archive_dir)
-    rdm_maximum = _rdm_scale(groups)
+    _prepare_joint_rdms(groups)
     settings = sorted({_setting(group["info"]) for group in groups})
     options, sections = [], []
     for index, setting in enumerate(settings):
@@ -1214,7 +1268,7 @@ def write_report(archive_dir, report_file):
         plots = _setting_plots(selected, raw, f"setting-{index}-vowel-")
         timelines = _timeline_plots(selected, raw, f"setting-{index}-timeline-")
         pairs = [pair for pair in rsa_pairs if pair["setting"] == setting]
-        rsa = _rsa_section(selected, pairs, f"setting-{index}-rsa-", rdm_maximum)
+        rsa = _rsa_section(selected, pairs, f"setting-{index}-rsa-")
         abx = _abx_section(selected, raw, f"setting-{index}-abx-")
         rows, excluded = [], []
         for group in selected:
@@ -1259,7 +1313,9 @@ T1 uses solid lines and T2 dashed lines. Both backness and height use full opaci
 with ±1 sample SD when at least two scores are available. Missing scores remain blank. Connecting discrete representations does not imply a continuous trajectory.</p>
 <p>RDM presentation: for each representation and run, Euclidean distances are divided by one mean token-pair distance pooled across both stages and vowel positions.
 The same divisor is used before and after training. Category matrices are then averaged equally across runs.
-All displayed RDMs share one viridis scale across settings and stages. Normalization changes the displayed distances, not RSA correlations.
+Each representation/model/condition has its own viridis scale shared across all four joint-category RDMs and both stages.
+Backness axes encode underlying V1–V2 combinations FF/FB/BF/BB; height axes encode HH/HM/MH/MM. V1 and V2 vectors have separate RDM figures.
+Normalization changes displayed distances, not RSA correlations. All heatmap cells display two decimal places; unavailable cells are blank.
 Raw input is a separate reference row, averaged once per matched run.</p>
 <p>Vowel-interval logistic regression has four source-vowel → target-vowel figures, each with backness/height panels.
 Nine representations lie on the x axis; gray horizontal lines show the corresponding raw-input score, with repeated uncertainty.
