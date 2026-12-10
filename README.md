@@ -125,7 +125,7 @@ Use `--resume-model-file PATH` to continue training from a saved model. It resto
 - `--pred-log {vowel_only_error,consonant_vowel_error,all_correct_syll}`
 - `--device {cpu,cuda}`
 - `--resume-model-file PATH`
-- `--run-mode interpretability` (audio only): compare raw dB mel input with nine vowel representations from epoch −1 and final T1/T2 models; `hp.interpretability_report` sets one shared HTML with selectable vowel-interval (eight bar figures) and word-timeline analyses (backness/height curves per word structure), repeated raw-input baselines, run means ±1 SD, and a language/property/direction selector. Acoustic timelines use 21 normalized positions; decoder timelines retain phoneme positions. Both saved models are required. Analysis vectors and classifier scores use the `_vowels_data` cache.
+- `--run-mode interpretability` (audio only): compare raw dB mel input with nine vowel representations from epoch −1 and final T1/T2 models; `hp.interpretability_report` sets one shared HTML with selectable vowel-interval (eight bar figures) and word-timeline analyses (backness/height curves per word structure), repeated raw-input baselines, run means ±1 SD, and a language/property/direction selector. Acoustic timelines use 21 normalized positions; decoder timelines retain phoneme positions. Both saved models are required. Token-level RSA adds category-averaged distance displays, six feature/acoustic reference comparisons, corresponding T1–T2 comparisons, and acoustic RSA within underlying vowel identities. Analysis vectors and derived scores use the `_vowels_data` cache; RSA can be added to existing timeline caches by rebuilding the report.
 
 Notes:
 
@@ -229,3 +229,5 @@ base_seed + run_num
 ```
 
 The runner seeds Python, NumPy, and PyTorch, including CUDA when available.
+
+- Controlled feature ABX uses vowel-interval vectors for backness/height, with same/different A–X phonemes and within-V1, within-V2, V1→V2, and V2→V1 comparisons. Triplets match word structure and tenseness, A/B match the other feature, and all three underlying word types differ. Euclidean comparisons score ties as 0.5; category directions and eligible control groups are averaged equally, then runs are averaged with ±1 SD. The report includes feature/phoneme-relation selectors and eligibility counts. ABX scores are cached separately and can be added to existing vowel caches through `rebuild_report`.
