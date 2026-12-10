@@ -48,7 +48,7 @@ CLASSIFICATION_TASKS = {
     for source in ("V1", "V2") for target in ("V1", "V2") for feature in ("backness", "height")
 }
 CONDITION_COLORS = {"harmony": "#D53E4F", "disharmony": "#3288BD"}
-STAGES = {"initial": "Before training", "final": "Final model"}
+STAGES = {"initial": "Before training", "final": "After training"}
 
 
 RSA_VERSION = "token_rsa_category_display_v1"
@@ -581,53 +581,68 @@ def _aggregate(items):
     }
 
 
-def _bar(stats, label, color, legend=False, opacity=1.0):
-    return go.Bar(
-        x=[label], y=[stats["mean"]], name=label, legendgroup=label, showlegend=legend,
-        marker=dict(color=color, opacity=opacity), error_y=dict(type="data", array=[stats["sd"]], visible=True),
-        text=[f"{stats['mean']:.3f}" if stats["mean"] is not None else ""], textposition="outside",
-        customdata=[[stats["runs"], stats["total"], html.escape(stats["details"])]],
-        hovertemplate="%{x}<br>Mean balanced accuracy: %{y:.3f}<br>Scored runs: %{customdata[0]} / %{customdata[1]}<br>%{customdata[2]}<extra></extra>",
-    )
+def _stage_tabs(contents, prefix):
+    buttons = ''.join(f'<button type="button" role="tab" aria-selected="{str(stage == "initial").lower()}" aria-controls="{prefix}{stage}" data-stage="{stage}">{label}</button>'
+                      for stage, label in STAGES.items())
+    panels = ''.join(f'<div role="tabpanel" id="{prefix}{stage}" data-stage-panel="{stage}"{ " hidden" if stage != "initial" else ""}>{contents[stage]}</div>' for stage in STAGES)
+    return (f'<div id="{prefix}tabs" class="stage-tabs"><div role="tablist" aria-label="Training stage">{buttons}</div>{panels}</div>'
+            + '<script>(()=>{const root=document.getElementById(' + json.dumps(prefix + 'tabs') + """);
+root.querySelectorAll('[data-stage]').forEach(button=>button.addEventListener('click',()=>{
+ root.querySelectorAll('[data-stage]').forEach(tab=>tab.setAttribute('aria-selected',String(tab===button)));
+ root.querySelectorAll('[data-stage-panel]').forEach(panel=>{panel.hidden=panel.dataset.stagePanel!==button.dataset.stage});
+ window.dispatchEvent(new Event('resize'));
+}));})();</script>""")
+
+
+def _plot_html(figure, title, div_id, height=670, left=65, right=40):
+    figure.update_layout(title=dict(text=title, x=.5, xanchor="center", y=.985, yanchor="top"),
+                         height=height, template="plotly_white", margin=dict(t=145, b=150, l=left, r=right),
+                         legend=dict(orientation="h", x=.5, xanchor="center", y=1 + 55 / (height - 295), yanchor="bottom"))
+    return '<section>' + figure.to_html(full_html=False, include_plotlyjs=False, div_id=div_id,
+                                       config={"responsive": True, "displaylogo": False}) + '</section>'
+
+
+def _representation_trace(stats, label, color, dash, legend, metric):
+    return go.Scatter(x=list(REPRESENTATIONS.values()), y=[item['mean'] for item in stats],
+                      mode="lines+markers", name=label, legendgroup=label, showlegend=legend,
+                      line=dict(color=color, dash=dash), connectgaps=False,
+                      error_y=dict(type="data", array=[item['sd'] for item in stats], visible=True),
+                      customdata=[[item['runs'], item['total'], html.escape(item['details'])] for item in stats],
+                      hovertemplate=("%{x}<br>Mean " + metric + ": %{y:.3f}<br>Scored runs: %{customdata[0]} / %{customdata[1]}"
+                                     "<br>%{customdata[2]}<extra>%{fullData.name}</extra>"))
+
+
+def _representation_figure(groups, raw_runs, stage, tasks, title, div_id, abx=False):
+    figure = make_subplots(rows=1, cols=2, subplot_titles=["Backness", "Height"], horizontal_spacing=.1)
+    metric = "ABX accuracy" if abx else "balanced accuracy"
+    for column, task in enumerate(tasks, 1):
+        raw_items = [(f"run {item['run']}", item['abx_scores'][task] if abx else item['scores'][task]) for item in raw_runs]
+        raw = _abx_aggregate(raw_items) if abx else _aggregate([(label, item['score']) for label, item in raw_items])
+        figure.add_trace(_representation_trace([raw] * len(REPRESENTATIONS), 'Raw acoustic input', '#707b88', 'dot', column == 1, metric), row=1, col=column)
+        for architecture, dash in (("t1", "solid"), ("t2", "dash")):
+            for condition, color in CONDITION_COLORS.items():
+                matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+                if not matched:
+                    continue
+                stats = []
+                for name in REPRESENTATIONS:
+                    items = [(f"{group['info']['trial']} / run {group['info']['run']}",
+                              group['abx_scores' if abx else 'scores'][stage][name][task]) for group in matched]
+                    stats.append(_abx_aggregate(items) if abx else _aggregate([(label, item['score']) for label, item in items]))
+                figure.add_trace(_representation_trace(stats, f"{condition} · {architecture.upper()}", color, dash, column == 1, metric), row=1, col=column)
+    figure.update_yaxes(range=[0, 1.05], title_text=metric.capitalize())
+    figure.update_xaxes(tickangle=-45, tickfont=dict(size=10), categoryorder="array", categoryarray=list(REPRESENTATIONS.values()))
+    return _plot_html(figure, title, div_id)
 
 
 def _setting_plots(groups, raw_runs, prefix):
-    columns = [("t1", "initial"), ("t1", "final"), ("t2", "initial"), ("t2", "final")]
-    present = {group["info"]["condition"] for group in groups}
-    conditions = [condition for condition in CONDITION_COLORS if condition in present]
-    plots = []
-    for task, title in CLASSIFICATION_TASKS.items():
-        opacity = 0.55 if task.endswith("height") else 1.0
-        specs = [[{}, {}, {}, {}, {}] for _ in range(9)]
-        figure = make_subplots(
-            rows=9, cols=5, specs=specs, vertical_spacing=0.035, horizontal_spacing=0.035,
-            column_titles=["Raw acoustic input"] + [f"{architecture.upper()} · {STAGES[stage]}" for architecture, stage in columns],
-            row_titles=list(REPRESENTATIONS.values()),
-        )
-        for annotation in figure.layout.annotations:
-            if annotation.text in REPRESENTATIONS.values():
-                annotation.update(textangle=0, xanchor="left", font=dict(size=10))
-        raw_stats = _aggregate([(f"run {item['run']}", item["scores"][task]["score"]) for item in raw_runs])
-        for row, name in enumerate(REPRESENTATIONS, 1):
-            figure.add_trace(_bar(raw_stats, "Shared input", "#707b88", opacity=opacity), row=row, col=1)
-            for column, (architecture, stage) in enumerate(columns, 2):
-                for condition in conditions:
-                    matching = [group for group in groups if group["info"]["architecture"] == architecture
-                                and group["info"]["condition"] == condition]
-                    stats = _aggregate([(f"{group['info']['trial']} / run {group['info']['run']}",
-                                         group["scores"][stage][name][task]["score"]) for group in matching])
-                    figure.add_trace(_bar(stats, condition, CONDITION_COLORS[condition], row == 1 and column == 2, opacity=opacity),
-                                     row=row, col=column)
-                figure.update_xaxes(categoryorder="array", categoryarray=conditions, tickfont=dict(size=9), row=row, col=column)
-        figure.update_yaxes(range=[0, 1.12], tickvals=[0, .5, 1])
-        figure.update_yaxes(title_text="Balanced accuracy", row=1, col=1)
-        figure.update_layout(title=dict(text=title, x=.5, xanchor="center", y=.985, yanchor="top"),
-                             height=2350, barmode="group", template="plotly_white",
-                             margin=dict(t=200, b=70, l=70, r=235),
-                             legend=dict(orientation="h", x=.5, xanchor="center", y=1.035, yanchor="bottom"))
-        plots.append(figure.to_html(full_html=False, include_plotlyjs=False, div_id=prefix + task,
-                                    config={"responsive": True, "displaylogo": False}))
-    return "".join(f"<section>{plot}</section>" for plot in plots)
+    contents = {}
+    for stage in STAGES:
+        contents[stage] = ''.join(_representation_figure(
+            groups, raw_runs, stage, [f"{source}_to_{target}_{feature}" for feature in ('backness', 'height')],
+            f"{source} vowel interval → underlying {target} · {STAGES[stage]}", f"{prefix}{stage}-{source}-{target}")
+            for source in ('V1', 'V2') for target in ('V1', 'V2'))
+    return _stage_tabs(contents, prefix)
 
 
 def _rgba(color, alpha):
@@ -640,14 +655,13 @@ def _curve_traces(items, task, x, label, color, dash, legend):
     means = [item["mean"] for item in stats]
     lower = [item["mean"] - item["sd"] if item["sd"] is not None else None for item in stats]
     upper = [item["mean"] + item["sd"] if item["sd"] is not None else None for item in stats]
-    opacity = .55 if task.endswith("height") else 1.0
     common = dict(x=x, legendgroup=label, showlegend=False, mode="lines", connectgaps=False)
     return [
         go.Scatter(**common, y=lower, line=dict(width=0), hoverinfo="skip"),
         go.Scatter(**common, y=upper, line=dict(width=0), fill="tonexty",
-                   fillcolor=_rgba(color, .12 * opacity), hoverinfo="skip"),
+                   fillcolor=_rgba(color, .12), hoverinfo="skip"),
         go.Scatter(x=x, y=means, mode="lines", name=label, legendgroup=label, showlegend=legend,
-                   line=dict(color=_rgba(color, opacity), dash=dash, width=2), connectgaps=False,
+                   line=dict(color=color, dash=dash, width=2), connectgaps=False,
                    customdata=[[item["runs"], item["total"], item["sd"], html.escape(item["details"]),
                                 "; ".join(f"{run}: {panel['tasks'][task][step]['evaluated']}/{panel['tasks'][task][step]['available']} words"
                                           for run, panel in items if panel)] for step, item in enumerate(stats)],
@@ -658,55 +672,47 @@ def _curve_traces(items, task, x, label, color, dash, legend):
 
 
 def _timeline_plots(groups, raw_runs, prefix):
-    columns = [("t1", "initial"), ("t1", "final"), ("t2", "initial"), ("t2", "final")]
-    present = {word["structure"] for group in groups for word in group["info"]["inputs"]}
-    structures = [structure for structure in ("VCV", "VCVC", "CVCV") if structure in present]
+    present = {word['structure'] for group in groups for word in group['info']['inputs']}
+    structures = [structure for structure in ('VCV', 'VCVC', 'CVCV') if structure in present]
     structures += sorted(present - set(structures))
-    conditions = [condition for condition in CONDITION_COLORS if any(group["info"]["condition"] == condition for group in groups)]
-    plots = []
-    acoustic_x = np.linspace(0, 100, ACOUSTIC_STEPS).tolist()
-    for structure in structures:
-        for feature in ("backness", "height"):
-            figure = make_subplots(
-                rows=9, cols=5, vertical_spacing=.035, horizontal_spacing=.035,
-                column_titles=["Raw acoustic input"] + [f"{architecture.upper()} · {STAGES[stage]}" for architecture, stage in columns],
-                row_titles=list(REPRESENTATIONS.values()),
-            )
+    contents = {}
+    for stage in STAGES:
+        plots = []
+        for structure in structures:
+            figure = make_subplots(rows=9, cols=6, vertical_spacing=.035, horizontal_spacing=.04,
+                                   column_titles=[f"{feature} · {name}" for feature in ('Backness', 'Height') for name in ('Raw input', 'V1', 'V2')],
+                                   row_titles=list(REPRESENTATIONS.values()))
             for annotation in figure.layout.annotations:
                 if annotation.text in REPRESENTATIONS.values():
-                    annotation.update(textangle=0, xanchor="left", font=dict(size=10))
+                    annotation.update(textangle=0, x=-.02, xanchor='right', font=dict(size=10))
             for row, name in enumerate(REPRESENTATIONS, 1):
-                for vowel, dash in (("V1", "solid"), ("V2", "dash")):
-                    task = f"{vowel}_{feature}"
-                    items = [(f"run {item['run']}", item["timeline_scores"].get(structure, {}).get("raw_input")) for item in raw_runs]
-                    for trace in _curve_traces(items, task, acoustic_x, f"Shared input · {vowel}", "#707b88", dash, row == 1):
-                        figure.add_trace(trace, row=row, col=1)
-                for column, (architecture, stage) in enumerate(columns, 2):
-                    decoder = name.startswith("decoder")
-                    x = list(range(1, len(structure) + 1)) if decoder else acoustic_x
-                    for condition in conditions:
-                        matched = [group for group in groups if group["info"]["architecture"] == architecture
-                                   and group["info"]["condition"] == condition]
-                        items = [(f"{group['info']['trial']} / run {group['info']['run']}",
-                                  group["timeline_scores"][stage].get(structure, {}).get(name)) for group in matched]
-                        for vowel, dash in (("V1", "solid"), ("V2", "dash")):
-                            for trace in _curve_traces(items, f"{vowel}_{feature}", x, f"{condition} · {vowel}",
-                                                       CONDITION_COLORS[condition], dash, row == 1 and column == 2):
-                                figure.add_trace(trace, row=row, col=column)
-                    figure.update_xaxes(title_text="Target phoneme position" if decoder else "Word progress (%)",
-                                        tickvals=x if decoder else [0, 50, 100], title_font=dict(size=9),
-                                        tickfont=dict(size=8), row=row, col=column)
-                figure.update_xaxes(title_text="Input word progress (%)", tickvals=[0, 50, 100],
-                                    title_font=dict(size=9), tickfont=dict(size=8), row=row, col=1)
-                figure.update_yaxes(title_text="Balanced accuracy", title_font=dict(size=9), row=row, col=1)
-            figure.update_yaxes(range=[0, 1.12], tickvals=[0, .5, 1])
-            figure.update_layout(title=dict(text=f"{structure} · underlying vowel {feature} across the word",
-                                            x=.5, xanchor="center", y=.985, yanchor="top"),
-                                 height=2350, template="plotly_white", margin=dict(t=200, b=80, l=70, r=235),
-                                 legend=dict(orientation="h", x=.5, xanchor="center", y=1.035, yanchor="bottom"))
-            plots.append(figure.to_html(full_html=False, include_plotlyjs=False,
-                                        div_id=f"{prefix}{structure}-{feature}", config={"responsive": True, "displaylogo": False}))
-    return "".join(f"<section>{plot}</section>" for plot in plots)
+                for feature_index, feature in enumerate(('backness', 'height')):
+                    base = feature_index * 3
+                    items = [(f"run {item['run']}", item['timeline_scores'].get(structure, {}).get('raw_input')) for item in raw_runs]
+                    for vowel, dash in (('V1', 'solid'), ('V2', 'dash')):
+                        for trace in _curve_traces(items, f"{vowel}_{feature}", np.linspace(0, 100, ACOUSTIC_STEPS).tolist(),
+                                                   f"Raw input · {vowel}", '#707b88', dash, row == 1 and feature_index == 0):
+                            figure.add_trace(trace, row=row, col=base + 1)
+                    x = (100 * (np.arange(len(structure)) + .5) / len(structure)).tolist() if name.startswith('decoder') else np.linspace(0, 100, ACOUSTIC_STEPS).tolist()
+                    for column, vowel in ((base + 2, 'V1'), (base + 3, 'V2')):
+                        for architecture, dash in (('t1', 'solid'), ('t2', 'dash')):
+                            for condition, color in CONDITION_COLORS.items():
+                                matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+                                if not matched:
+                                    continue
+                                items = [(f"{group['info']['trial']} / run {group['info']['run']}", group['timeline_scores'][stage].get(structure, {}).get(name)) for group in matched]
+                                for trace in _curve_traces(items, f"{vowel}_{feature}", x, f"{condition} · {architecture.upper()}", color, dash, row == 1 and column == 2):
+                                    figure.add_trace(trace, row=row, col=column)
+            boundaries = np.linspace(0, 100, len(structure) + 1).tolist()
+            figure.update_xaxes(range=[0, 100], tickvals=boundaries, ticktext=[f'{value:.0f}' for value in boundaries],
+                                showgrid=True, gridcolor='#d0d0d0', gridwidth=1, tickfont=dict(size=8),
+                                title_text='Word progress (%)', title_font=dict(size=9))
+            figure.update_yaxes(range=[0, 1.05], tickvals=[0, .5, 1], tickfont=dict(size=8))
+            for row in range(1, 10):
+                figure.update_yaxes(title_text='Balanced accuracy', title_font=dict(size=9), row=row, col=1)
+            plots.append(_plot_html(figure, f"{structure} · word-timeline logistic regression · {STAGES[stage]}", f'{prefix}{stage}-{structure}', 2350, left=220))
+        contents[stage] = ''.join(plots)
+    return _stage_tabs(contents, prefix)
 
 
 def _rank_distances(values, metric="euclidean"):
@@ -868,120 +874,148 @@ def _rsa_figure_html(figure, title, div_id, height):
     return figure.to_html(full_html=False, include_plotlyjs=False, div_id=div_id, config={"responsive": True, "displaylogo": False})
 
 
-def _rsa_summary_plots(groups, pairs, prefix):
-    columns = [("t1", "initial"), ("t1", "final"), ("t2", "initial"), ("t2", "final")]
-    names = {"raw_input": "Raw input", **REPRESENTATIONS}
+def _rdm_divisor(group, name):
+    total, pairs = 0., 0
+    for stage in STAGES:
+        item = group['rsa'][stage]['categories'][name]['backness']
+        counts = np.triu(np.array(item['pairs'], dtype=np.int64))
+        values = np.array(item['means'], dtype=float)
+        total += float(np.nansum(values * counts))
+        pairs += int(counts.sum())
+    return total / pairs if pairs and total > 0 else 1.
+
+
+def _rdm_average(groups, stage, name, feature):
+    preferred = ('front', 'back') if feature == 'backness' else ('high', 'mid', 'low')
+    available = {label for group in groups for label in group['rsa'][stage]['categories'][name][feature]['labels']}
+    labels = sorted(available, key=lambda label: (label.split(' · ')[0],
+                    preferred.index(label.split(' · ')[1]) if label.split(' · ')[1] in preferred else len(preferred), label))
+    means, hover = [], []
+    for first in labels:
+        values_row, hover_row = [], []
+        for second in labels:
+            values, details = [], []
+            for group in groups:
+                item = group['rsa'][stage]['categories'][name][feature]
+                if first not in item['labels'] or second not in item['labels']:
+                    continue
+                i, j = item['labels'].index(first), item['labels'].index(second)
+                value = item['means'][i][j]
+                if value is not None:
+                    values.append(value / _rdm_divisor(group, name))
+                    details.append(f"{group['info']['trial']} / run {group['info']['run']}: {item['pairs'][i][j]} pairs")
+            values_row.append(float(np.mean(values)) if values else None)
+            hover_row.append([len(values), len(groups), html.escape('; '.join(details))])
+        means.append(values_row); hover.append(hover_row)
+    return labels, means, hover
+
+
+def _rdm_raw_groups(groups):
+    runs = {}
+    for group in groups:
+        runs.setdefault(group['info']['run'], group)
+    return list(runs.values())
+
+
+def _rdm_scale(groups):
+    maximum = 0.
+    for setting in {_setting(group['info']) for group in groups}:
+        selected = [group for group in groups if _setting(group['info']) == setting]
+        sets = [('raw_input', _rdm_raw_groups(selected))]
+        sets += [(name, [group for group in selected if group['info']['architecture'] == architecture and group['info']['condition'] == condition])
+                 for name in REPRESENTATIONS for architecture in ('t1', 't2') for condition in CONDITION_COLORS]
+        for stage in STAGES:
+            for name, matched in sets:
+                for feature in ('backness', 'height'):
+                    _, means, _ = _rdm_average(matched, stage, name, feature)
+                    maximum = max([maximum] + [value for row in means for value in row if value is not None])
+    return maximum or 1.
+
+
+def _rdm_plot(groups, stage, prefix, maximum):
+    columns = [('t1', 'harmony'), ('t1', 'disharmony'), ('t2', 'harmony'), ('t2', 'disharmony')]
+    specs = [[dict(colspan=4), None, None, None, dict(colspan=4), None, None, None]] + [[{} for _ in range(8)] for _ in REPRESENTATIONS]
+    figure = make_subplots(rows=10, cols=8, specs=specs, vertical_spacing=.025, horizontal_spacing=.025,
+                           row_titles=['Raw acoustic input'] + list(REPRESENTATIONS.values()))
+    def add(name, matched, feature, row, column):
+        labels, means, hover = _rdm_average(matched, stage, name, feature)
+        figure.add_trace(go.Heatmap(z=means, x=labels, y=labels, coloraxis='coloraxis', customdata=hover, hoverongaps=False,
+                         hovertemplate='%{y}<br>%{x}<br>Mean normalized distance: %{z:.3f}<br>Runs: %{customdata[0]} / %{customdata[1]}<br>%{customdata[2]}<extra></extra>'), row=row, col=column)
+        figure.update_yaxes(autorange='reversed', tickfont=dict(size=8), row=row, col=column)
+        figure.update_xaxes(tickangle=-45, tickfont=dict(size=8), title_text=feature.capitalize(), title_font=dict(size=10), row=row, col=column)
+    raw = _rdm_raw_groups(groups)
+    for feature, column in (('backness', 1), ('height', 5)):
+        add('raw_input', raw, feature, 1, column)
+    for row, name in enumerate(REPRESENTATIONS, 2):
+        for panel, (architecture, condition) in enumerate(columns):
+            matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+            for offset, feature in enumerate(('backness', 'height')):
+                column = panel * 2 + offset + 1
+                add(name, matched, feature, row, column)
+                if row == 2:
+                    axis = figure.get_subplot(row, column).xaxis
+                    figure.add_annotation(text=f'{architecture.upper()} {condition}<br>{feature}', x=sum(axis.domain)/2, y=figure.get_subplot(row,column).yaxis.domain[1] + .005,
+                                          xref='paper', yref='paper', showarrow=False, font=dict(size=10), yanchor='bottom')
+    for annotation in figure.layout.annotations:
+        if annotation.text in REPRESENTATIONS.values() or annotation.text == 'Raw acoustic input':
+            annotation.update(textangle=0, x=-.02, xanchor='right', font=dict(size=10))
+    figure.update_layout(coloraxis=dict(cmin=0, cmax=maximum, colorscale='Viridis', colorbar=dict(title='Normalized<br>distance')))
+    result = _plot_html(figure, f'Run-averaged category RDMs · {STAGES[stage]}', prefix + stage + '-rdms', 3200, left=220, right=110)
+    return result
+
+
+def _rsa_summary_plots(groups, pairs, prefix, stage):
+    panels = [(architecture, condition) for architecture in ('t1', 't2') for condition in CONDITION_COLORS]
+    titles = [f'{architecture.upper()} · {condition}' for architecture, condition in panels]
     plots = []
-    for condition in CONDITION_COLORS:
-        selected = [group for group in groups if group["info"]["condition"] == condition]
-        if not selected:
-            continue
-        titles = [f"{architecture.upper()} · {STAGES[stage]}" for architecture, stage in columns]
-        figure = make_subplots(rows=2, cols=2, subplot_titles=titles, horizontal_spacing=.28, vertical_spacing=.28)
-        for panel, (architecture, stage) in enumerate(columns):
-            matched = [group for group in selected if group["info"]["architecture"] == architecture]
-            means, hover = [], []
-            for name in names:
-                cells = [_rsa_average([(f"{group['info']['trial']} / run {group['info']['run']}", group["rsa"][stage]["references"][name][reference])
-                                        for group in matched]) for reference in RSA_REFERENCES]
-                means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
-            _rsa_heatmap(figure, means, hover, list(RSA_REFERENCES.values()), list(names.values()), panel // 2 + 1, panel % 2 + 1)
-        plots.append(_rsa_figure_html(figure, f"{condition}: token-level neural-to-reference RSA", prefix + condition + "-reference", 1300))
-        figure = make_subplots(rows=1, cols=1)
-        matched = [pair for pair in pairs if pair["condition"] == condition]
-        comparisons = [(position, stage) for position in ("V1", "V2") for stage in STAGES]
+    figure = make_subplots(rows=2, cols=2, subplot_titles=titles, horizontal_spacing=.28, vertical_spacing=.28)
+    for panel, (architecture, condition) in enumerate(panels):
+        matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
         means, hover = [], []
         for name in REPRESENTATIONS:
-            cells = [_rsa_average([(pair["label"], pair["scores"][stage][name][position]) for pair in matched]) for position, stage in comparisons]
+            cells = [_rsa_average([(f"{group['info']['trial']} / run {group['info']['run']}", group['rsa'][stage]['references'][name][reference]) for group in matched]) for reference in RSA_REFERENCES]
             means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
-        _rsa_heatmap(figure, means, hover, [f"{position} · {STAGES[stage]}" for position, stage in comparisons], list(REPRESENTATIONS.values()))
-        plots.append(_rsa_figure_html(figure, f"{condition}: corresponding T1–T2 token RDMs", prefix + condition + "-cross", 720))
-        for position in ("V1", "V2"):
-            vowels = sorted({vowel for group in selected for vowel in group["rsa"]["final"]["within"]["raw_input"][position]})
-            figure = make_subplots(rows=2, cols=2, subplot_titles=titles, horizontal_spacing=.28, vertical_spacing=.25)
-            for panel, (architecture, stage) in enumerate(columns):
-                matched = [group for group in selected if group["info"]["architecture"] == architecture]
-                means, hover = [], []
-                for name in names:
-                    cells = [_rsa_average([(f"{group['info']['trial']} / run {group['info']['run']}",
-                                            group["rsa"][stage]["within"][name][position].get(vowel, {"rho": None, "stimuli": 0, "pairs": 0}))
-                                           for group in matched]) for vowel in vowels]
-                    means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
-                _rsa_heatmap(figure, means, hover, [f"/{vowel}/" for vowel in vowels], list(names.values()), panel // 2 + 1, panel % 2 + 1)
-            plots.append(_rsa_figure_html(figure, f"{condition} · {position}: acoustic RSA within underlying vowel identity",
-                                          prefix + condition + position + "-within", 1250))
-    return "".join(f"<section>{plot}</section>" for plot in plots)
+        _rsa_heatmap(figure, means, hover, list(RSA_REFERENCES.values()), list(REPRESENTATIONS.values()), panel//2+1, panel%2+1)
+    plots.append(_rsa_figure_html(figure, f'Token-level neural-to-reference RSA · {STAGES[stage]}', prefix+stage+'-reference', 1250))
+    figure = make_subplots(rows=1, cols=2, subplot_titles=list(CONDITION_COLORS), horizontal_spacing=.28)
+    for column, condition in enumerate(CONDITION_COLORS, 1):
+        matched = [pair for pair in pairs if pair['condition'] == condition]
+        means, hover = [], []
+        for name in REPRESENTATIONS:
+            cells = [_rsa_average([(pair['label'], pair['scores'][stage][name][position]) for pair in matched]) for position in ('V1','V2')]
+            means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
+        _rsa_heatmap(figure, means, hover, ['V1','V2'], list(REPRESENTATIONS.values()), 1, column)
+    plots.append(_rsa_figure_html(figure, f'Corresponding T1–T2 token RDMs · {STAGES[stage]}', prefix+stage+'-cross', 750))
+    for position in ('V1','V2'):
+        vowels = sorted({vowel for group in groups for vowel in group['rsa'][stage]['within']['raw_input'][position]})
+        figure = make_subplots(rows=2, cols=2, subplot_titles=titles, horizontal_spacing=.28, vertical_spacing=.25)
+        for panel, (architecture, condition) in enumerate(panels):
+            matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+            means, hover = [], []
+            for name in REPRESENTATIONS:
+                cells = [_rsa_average([(f"{group['info']['trial']} / run {group['info']['run']}",
+                          group['rsa'][stage]['within'][name][position].get(vowel, dict(rho=None,stimuli=0,pairs=0))) for group in matched]) for vowel in vowels]
+                means.append([item[0] for item in cells]); hover.append([item[1] for item in cells])
+            _rsa_heatmap(figure, means, hover, [f'/{vowel}/' for vowel in vowels], list(REPRESENTATIONS.values()), panel//2+1, panel%2+1)
+        plots.append(_rsa_figure_html(figure, f'{position}: acoustic RSA within underlying vowel identity · {STAGES[stage]}', prefix+stage+position+'-within', 1250))
+    return ''.join('<section>'+plot+'</section>' for plot in plots)
 
 
-def _rsa_section(groups, pairs, prefix):
-    names = {"raw_input": "Raw acoustic input", **REPRESENTATIONS}
-    display = [{"label": f"{group['info']['architecture'].upper()} · {group['info']['trial']} · {group['info']['condition']} · run {group['info']['run']}",
-                "tokens": len(group["selected"]), "stages": {stage: group["rsa"][stage]["categories"] for stage in STAGES}}
-               for group in groups]
-    payload = json.dumps(display, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
-    viewer = r'''<h2>Category-averaged token distances</h2>
-<p>Select a model/run and stage. Each representation has a backness and height matrix, grouped by vowel position × feature value.
-Cells average individual token-pair Euclidean distances. Diagonal cells compare different tokens within the same category; self-pairs are excluded.
-Hover over a cell for its distance and distinct-pair count. Each representation has its own distance scale, shared by its two feature displays;
-raw distances should not be compared directly across representations with different dimensions/scales.</p>
-<label>Model / trial / condition / run <select id="rdm-group"></select></label>
-<label>Stage <select id="rdm-stage"><option value="initial">Before training</option><option value="final">Final model</option></select></label>
-<p id="rdm-count"></p><div id="rdm-cards" class="rsa-cards"></div>
-<script>(()=>{
- const groups=__DATA__,names=__NAMES__;
- const byId=id=>document.getElementById(id);
- groups.forEach((group,index)=>{const option=document.createElement('option');option.value=index;option.textContent=group.label;byId('rdm-group').append(option)});
- function abbreviated(label){return label.replace(' · ','').replace('front','F').replace('back','B').replace('high','H').replace('mid','M').replace('low','L')}
- function render(){
-  const group=groups[Number(byId('rdm-group').value)],stage=byId('rdm-stage').value,root=byId('rdm-cards');
-  root.replaceChildren();
-  byId('rdm-count').textContent=`${group.tokens} included vowel tokens (${group.tokens/2} words); F front, B back, H high, M mid, L low.`;
-  Object.entries(names).forEach(([name,title])=>{
-   const data=group.stages[stage][name],section=document.createElement('section');section.className='rsa-card'+(name==='raw_input'?' rsa-raw':'');
-   const heading=document.createElement('h3');heading.textContent=title;section.append(heading);
-   const values=Object.values(data).flatMap(item=>item.means.flat()).filter(value=>value!==null);
-   const maximum=values.length?Math.max(...values):0;
-   const pair=document.createElement('div');pair.className='rsa-matrices';
-   for(const feature of ['backness','height']){
-    const item=data[feature],block=document.createElement('div'),caption=document.createElement('div');caption.textContent=feature==='backness'?'Backness':'Height';block.append(caption);
-    const table=document.createElement('table');table.className='rsa-category';table.setAttribute('aria-label',title+' '+feature+' category-averaged distances');
-    const header=document.createElement('tr');header.append(document.createElement('th'));
-    for(const label of item.labels){const cell=document.createElement('th');cell.textContent=abbreviated(label);cell.title=label;header.append(cell)}table.append(header);
-    item.labels.forEach((label,row)=>{
-     const line=document.createElement('tr'),header=document.createElement('th');header.textContent=abbreviated(label);header.title=label;line.append(header);
-     item.labels.forEach((other,column)=>{
-      const cell=document.createElement('td'),value=item.means[row][column],count=item.pairs[row][column];
-      const text=`${label} versus ${other}: ${value===null?'not estimable':value.toPrecision(5)}; ${count} distinct token pairs`;
-      cell.title=text;cell.setAttribute('aria-label',text);
-      if(value===null){cell.textContent='—';cell.style.backgroundColor='#eee'}
-      else cell.style.backgroundColor=`rgba(50,136,189,${.08+.85*(maximum?value/maximum:0)})`;
-      line.append(cell);
-     });table.append(line);
-    });block.append(table);pair.append(block);
-   }
-   section.append(pair);const scale=document.createElement('div');scale.className='rsa-scale';scale.textContent=`Distance scale: 0–${maximum.toPrecision(4)}`;section.append(scale);root.append(section);
-  });
- }
- ['rdm-group','rdm-stage'].forEach(id=>byId(id).addEventListener('change',render));render();
-})();</script>'''
-    for name in ("rdm-group", "rdm-stage", "rdm-count", "rdm-cards"):
-        viewer = viewer.replace(name, prefix + name)
-    viewer = viewer.replace("__DATA__", payload).replace("__NAMES__", json.dumps(names))
-    intro = '''<h2>Token-level representational similarity</h2>
-<p>No classifier is fitted for RSA. Token-level Euclidean RDMs are compared with Spearman correlation over their upper triangles.
-Four feature references encode underlying V1/V2 backness/height (same = 0, different = 1); two acoustic references use source-vowel mean dB mel spectra.
-All eligible word structures are pooled. V1 neural distances are compared only with V1 references, and likewise for V2.
-Initial and final models remain separate. Correlations are calculated within each run and condition, then averaged arithmetically across runs.
-Heatmap hover text reports estimable runs, sample SD, token counts, and pair counts. Constant RDMs and fewer than three tokens are not estimable.</p>
-<p>Cross-model heatmaps compare only corresponding T1/T2 representations, initial↔initial and final↔final, separately for V1/V2.
-Pairs match language, property, direction, condition, and run number, with identical source stimuli and common exclusions.
-If multiple trials share a run number, all matching T1/T2 trial pairs are shown in the average; absent partners give blank cells.</p>
-<p>Within-vowel acoustic RSA uses individual underlying identities such as /i/ or /u/, separately for V1/V2.
-It correlates neural and acoustic differences among tokens of that same vowel, rather than between vowel identities.
-Each vowel identity is displayed separately. Correspondence may reflect context or other shared acoustic variation; it does not establish causal use.
-Pairwise distances are dependent, and no pairwise significance tests are reported. The raw-input acoustic reference correlates with itself at 1 when nonconstant.</p>'''
-    plots = _rsa_summary_plots(groups, pairs, prefix)
-    return intro + viewer + '<h2>Neural-to-reference, cross-model, and within-vowel RSA</h2>' + plots
+def _rsa_section(groups, pairs, prefix, maximum):
+    intro = """<h2>Representational similarity</h2><p>RDM cells average token-pair Euclidean distances within position × feature categories, excluding self-pairs.
+For each representation/run, distances are divided by the mean over all distinct token pairs pooled across initial and final stages (both vowel positions).
+Both stages use the same divisor. Category means are then averaged equally across runs; the same viridis color scale covers all RDMs, settings, and stages.
+A normalized distance of 1 equals that representation/run's pooled mean distance. A zero-distance representation remains zero.
+The raw acoustic reference is averaged once per matched run and occupies the first row.</p>
+<p>RSA calculations use unchanged token-level distances and Spearman correlation. V1 neural RDMs use V1 references, and likewise V2.
+Four references encode underlying backness/height (same = 0, different = 1); two use source-vowel mean dB mel spectra.
+All eligible structures are pooled. Correlations are calculated within each run/condition and averaged across runs; hover reports SD and counts.
+Constant RDMs and fewer than three tokens are not estimable. Cross-model comparisons match corresponding representations, condition, setting, and run, with common stimuli and exclusions.
+If multiple trials share a run number, all matching T1/T2 trial pairs enter the average.</p>
+<p>Within-vowel acoustic RSA is shown separately for each underlying vowel identity and position. It measures shared variation beyond identity; it does not establish causal use.
+Pairwise distances are dependent; no pairwise significance tests are reported. Raw input is excluded from neural RSA heatmap rows.</p>"""
+    contents = {stage: _rdm_plot(groups, stage, prefix, maximum) + _rsa_summary_plots(groups, pairs, prefix, stage) for stage in STAGES}
+    return intro + _stage_tabs(contents, prefix)
 
 
 def _abx_tokens(group):
@@ -1129,87 +1163,30 @@ def _abx_aggregate(items):
     return stats
 
 
-def _abx_figures(groups, raw_runs, feature, variant, prefix):
-    columns = [("t1", "initial"), ("t1", "final"), ("t2", "initial"), ("t2", "final")]
-    conditions = [condition for condition in CONDITION_COLORS if any(group["info"]["condition"] == condition for group in groups)]
-    plots = []
-    opacity = .55 if feature == "height" else 1.0
-    for direction, label in ABX_DIRECTIONS.items():
-        task = f"{direction}_{feature}_{variant}"
-        figure = make_subplots(rows=9, cols=5, vertical_spacing=.035, horizontal_spacing=.035,
-                               column_titles=["Raw acoustic input"] + [f"{architecture.upper()} · {STAGES[stage]}" for architecture, stage in columns],
-                               row_titles=list(REPRESENTATIONS.values()))
-        for annotation in figure.layout.annotations:
-            if annotation.text in REPRESENTATIONS.values():
-                annotation.update(textangle=0, xanchor="left", font=dict(size=10))
-        raw_stats = _abx_aggregate([(f"run {item['run']}", item["abx_scores"][task]) for item in raw_runs])
-        for row, name in enumerate(REPRESENTATIONS, 1):
-            trace = _bar(raw_stats, "Shared input", "#707b88", opacity=opacity)
-            trace.hovertemplate = trace.hovertemplate.replace("balanced accuracy", "ABX accuracy")
-            figure.add_trace(trace, row=row, col=1)
-            figure.update_yaxes(title_text="ABX accuracy", title_font=dict(size=9), row=row, col=1)
-            for column, (architecture, stage) in enumerate(columns, 2):
-                for condition in conditions:
-                    matched = [group for group in groups if group["info"]["architecture"] == architecture
-                               and group["info"]["condition"] == condition]
-                    stats = _abx_aggregate([(f"{group['info']['trial']} / run {group['info']['run']}", group["abx_scores"][stage][name][task])
-                                             for group in matched])
-                    trace = _bar(stats, condition, CONDITION_COLORS[condition], row == 1 and column == 2, opacity)
-                    trace.hovertemplate = trace.hovertemplate.replace("balanced accuracy", "ABX accuracy")
-                    figure.add_trace(trace, row=row, col=column)
-                figure.update_xaxes(categoryorder="array", categoryarray=conditions, tickfont=dict(size=9), row=row, col=column)
-        figure.update_yaxes(range=[0, 1.12], tickvals=[0, .5, 1])
-        figure.update_layout(title=dict(text=f"{label} · {feature} · {variant}-phoneme A/X", x=.5, xanchor="center", y=.985, yanchor="top"),
-                             height=2350, barmode="group", template="plotly_white", margin=dict(t=200, b=70, l=70, r=235),
-                             legend=dict(orientation="h", x=.5, xanchor="center", y=1.035, yanchor="bottom"))
-        plots.append(figure.to_html(full_html=False, include_plotlyjs=False, div_id=f"{prefix}{task}",
-                                    config={"responsive": True, "displaylogo": False}))
+def _abx_section(groups, raw_runs, prefix):
+    contents = {}
+    for stage in STAGES:
+        plots = []
+        for variant in ('same', 'different'):
+            for direction, label in ABX_DIRECTIONS.items():
+                plots.append(_representation_figure(groups, raw_runs, stage,
+                             [f'{direction}_{feature}_{variant}' for feature in ('backness', 'height')],
+                             f'{label} · {variant}-phoneme A/X · {STAGES[stage]}', f'{prefix}{stage}-{direction}-{variant}', abx=True))
+        contents[stage] = ''.join(plots)
     coverage = []
     for item in raw_runs:
-        for direction, label in ABX_DIRECTIONS.items():
-            stats = item["abx_scores"][f"{direction}_{feature}_{variant}"]
-            coverage.append(f"Run {item['run']} · {label}: {stats['groups']}/{stats['candidate_groups']} eligible control groups; "
-                            f"{stats['triplets']} scored triplets, {stats['tokens']} tokens, {stats['anchors']} X tokens")
-            for group in stats["control_groups"]:
-                details = ", ".join(f"X {part['category']}: {part['triplets']} triplets" for part in group["directions"])
-                coverage.append(f"  {group['structure']} / {group['tense']} / A-B {group['other_feature']}={group['reference_other']} / "
-                                f"X {group['other_feature']}={group['test_other']}: "
-                                f"{'eligible' if group['score'] is not None else 'unavailable: missing a category direction'}; {details}")
-    return "".join(f"<section>{plot}</section>" for plot in plots) + '<details><summary>Triplet eligibility and exclusions</summary><pre>' + html.escape("\n".join(coverage) or "No eligible runs") + '</pre></details>'
-
-
-def _abx_section(groups, raw_runs, prefix):
-    sets = []
-    for feature in ("backness", "height"):
-        for variant in ("same", "different"):
-            plots = _abx_figures(groups, raw_runs, feature, variant, prefix)
-            hidden = "" if feature == "backness" and variant == "same" else " hidden"
-            sets.append(f'<div data-abx-feature="{feature}" data-abx-variant="{variant}"{hidden}>{plots}</div>')
-    template = r'''<h2>Controlled feature ABX</h2>
-<p>A and B are reference-position tokens; X is a test-position token. A/X share the tested underlying feature; B differs.
-All three tokens have matching VCV/VCVC/CVCV structure and tenseness, and come from three different underlying word types.
-A/B also match on the non-tested feature. Same-phoneme trials require A/X identity equality.
-Different-phoneme trials require different A/X identities: X differs in height for a backness task, or backness for a height task.
-Consonants and the other vowel in the word may vary.</p>
-<p>No model or classifier is fitted. All eligible ordered triplets are scored with Euclidean distance: 1 if d(A,X)&lt;d(B,X), 0 if greater, and 0.5 for exact ties.
-Within each control group, triplets are averaged separately for the two feature-category directions, then those directions are weighted equally.
-Both directions must be available. Eligible control groups are averaged equally, followed by mean ±1 sample SD across runs.
-Missing groups are reported and excluded, not assigned zero. Controls and common stimulus exclusions are identical across representations/stages.
-Eligibility counts are shared across matching conditions/models; the raw-input baseline is counted once per matched run.</p>
-<div id="abx-root">
-<label>Feature <select id="abx-feature"><option value="backness">Backness</option><option value="height">Height</option></select></label>
-<label>A/X phoneme relation <select id="abx-variant"><option value="same">Same phoneme</option><option value="different">Different phonemes</option></select></label>
-__SETS__</div>
-<script>(()=>{
- const root=document.getElementById('abx-root'),feature=document.getElementById('abx-feature'),variant=document.getElementById('abx-variant');
- function render(){root.querySelectorAll('[data-abx-feature]').forEach(panel=>{
-  panel.hidden=panel.dataset.abxFeature!==feature.value||panel.dataset.abxVariant!==variant.value;
- });window.dispatchEvent(new Event('resize'))}
- feature.addEventListener('change',render);variant.addEventListener('change',render);
-})();</script>'''
-    for name in ("abx-root", "abx-feature", "abx-variant"):
-        template = template.replace(f'"{name}"', f'"{prefix}{name}"').replace(f"'{name}'", f"'{prefix}{name}'")
-    return template.replace("__SETS__", "".join(sets))
+        for task, stats in item['abx_scores'].items():
+            coverage.append(f"Run {item['run']} · {task}: {stats['groups']}/{stats['candidate_groups']} eligible groups; {stats['triplets']} triplets; {stats['tokens']} tokens; {stats['anchors']} X tokens")
+            for group in stats['control_groups']:
+                directions = ', '.join(f"X {part['category']}: {part['triplets']} triplets" for part in group['directions'])
+                coverage.append(f"  {group['structure']} / {group['tense']} / A-B {group['other_feature']}={group['reference_other']} / X {group['other_feature']}={group['test_other']}: "
+                                f"{'eligible' if group['score'] is not None else 'unavailable'}; {directions}")
+    intro = """<h2>ABX</h2><p>A/X share the tested underlying feature; B differs. All three tokens match word structure and tenseness and come from different underlying word types.
+A/B match the other feature. Same-phoneme A/X share identity; different-phoneme A/X differ in the other feature. Consonants and the other vowel may vary.
+Euclidean comparisons score 1 for d(A,X)&lt;d(B,X), 0 for greater, and 0.5 for ties. No classifier is fitted.
+Both feature-category directions must be available and are weighted equally within each control group; eligible groups are averaged equally, then runs are averaged with ±1 sample SD.
+Same/different phoneme trials have separate figures. Raw-input baselines are shared across models and conditions.</p>"""
+    return intro + _stage_tabs(contents, prefix) + '<details><summary>Triplet eligibility and exclusions</summary><pre>' + html.escape('\n'.join(coverage) or 'None') + '</pre></details>'
 
 
 def write_report(archive_dir, report_file):
@@ -1225,6 +1202,7 @@ def write_report(archive_dir, report_file):
     raw_runs = _prepare_scores(groups, archive_dir)
     rsa_pairs = _prepare_rsa(groups, archive_dir)
     _prepare_abx(groups, raw_runs, archive_dir)
+    rdm_maximum = _rdm_scale(groups)
     settings = sorted({_setting(group["info"]) for group in groups})
     options, sections = [], []
     for index, setting in enumerate(settings):
@@ -1236,7 +1214,7 @@ def write_report(archive_dir, report_file):
         plots = _setting_plots(selected, raw, f"setting-{index}-vowel-")
         timelines = _timeline_plots(selected, raw, f"setting-{index}-timeline-")
         pairs = [pair for pair in rsa_pairs if pair["setting"] == setting]
-        rsa = _rsa_section(selected, pairs, f"setting-{index}-rsa-")
+        rsa = _rsa_section(selected, pairs, f"setting-{index}-rsa-", rdm_maximum)
         abx = _abx_section(selected, raw, f"setting-{index}-abx-")
         rows, excluded = [], []
         for group in selected:
@@ -1267,42 +1245,38 @@ def write_report(archive_dir, report_file):
 <style>body{font:15px system-ui;margin:28px;color:#202630;background:#f7f8fa}section{background:white;margin:24px 0}
 p{max-width:1100px;line-height:1.6}table{border-collapse:collapse}td,th{padding:8px;border:1px solid #ccd2da;text-align:left}
 pre{white-space:pre-wrap}.table{overflow-x:auto}
-.rsa-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:20px;margin:20px 0}
-.rsa-card{margin:0;padding:10px}.rsa-card h3{font-size:14px;margin:0 0 10px}.rsa-raw{grid-column:1/-1}
-.rsa-matrices{display:grid;grid-template-columns:1fr 1fr;gap:12px}.rsa-raw .rsa-matrices{max-width:440px}
-table.rsa-category{width:100%;table-layout:fixed;margin-top:6px}table.rsa-category th,table.rsa-category td{border:0;padding:2px;text-align:center;font-size:10px;height:20px}
-.rsa-scale{font-size:11px;margin-top:6px}.rsa-category{border-collapse:separate;border-spacing:2px}
-@media(max-width:400px){.rsa-cards{grid-template-columns:minmax(0,1fr)}}[hidden]{display:none!important}select{padding:6px}</style>
+.stage-tabs [role="tablist"]{display:flex;gap:8px;margin:20px 0}
+.stage-tabs button{padding:9px 18px;border:1px solid #aab3bf;border-radius:5px;background:white;cursor:pointer}
+.stage-tabs button[aria-selected="true"]{background:#243b53;color:white}
+[hidden]{display:none!important}select{padding:6px}</style>
 <h1>Vowel representations: raw input, before training, and final models</h1>
 <label>Analysis setting <select id="analysis-setting">__OPTIONS__</select></label>
-<label>Analysis <select id="analysis-type"><option value="vowels">Vowel-interval analysis</option>
-<option value="timeline">Word-timeline analysis</option><option value="rsa">Representational similarity</option><option value="abx">Controlled feature ABX</option></select></label>
-<p>Eight figures use V1 or V2 vowel vectors to predict underlying V1 or V2 backness and height.
-Same-vowel tasks measure segmental information; cross-vowel tasks measure contextual information accessible to the classifier. Each figure repeats the raw-input baseline on all
-nine representation rows, followed by T1 before training, T1 final, T2 before training, and T2 final.
-The raw-input baseline is computed once per matched run and shared across architectures and conditions.
-Model panels have separate condition bars. Bars show mean balanced accuracy across runs, with ±1 sample SD when at least two scores are available.
-Harmony is red and appears on the left; disharmony is blue and appears on the right. Height plots use 55% opacity; backness plots use full opacity.
-Unavailable scores have no bar; hover for contributing run scores and counts.</p>
-<p>Each run/condition/stage/representation/task has its own five-fold word-type cross-validation. A word receives one held-out prediction;
-balanced accuracy is calculated from all held-out predictions, rather than averaging fold scores or classifier weights.
-Repeated underlying words share a fold. Standardization is fitted only on each training fold. The classifier is L2 logistic regression
-(C=1, balanced class weights). Identical word folds are used for raw, initial, and final comparisons.</p>
-<p>Both saved models (epoch −1 and the requested final epoch) run without text or audio teacher forcing.
-Encoder forward/backward hidden outputs are separated at both layers; decoder and synthesizer vectors are hidden outputs, not cell states.
-Raw dB mel spectra and encoder vectors use source TextGrid vowel intervals; synthesizer vectors use target intervals.
-For vowel-interval analysis, acoustic-timeline vectors are averaged over reference vowel intervals after excluding padding. Decoder vectors use the reference target vowel positions for each word's structure.
-Reference intervals/positions are used even in untrained models, whose activity need not align to the expected vowels.</p>
-<p>Inputs and word folds must match across corresponding conditions/models within each language/property/direction/run.
-Words with segmentation errors or invalid vectors are excluded from all matching comparisons. If a matching run is added later,
-common exclusions and affected scores are recomputed. Only the selected setting is averaged. Different runs may contain different sampled test words.</p>
-<p>Word-timeline analysis fits separate classifiers at each timestep, separately within each word structure.
-Each structure has a backness figure and a height figure. Acoustic sequences exclude padding, then each vector dimension is linearly
-interpolated to 21 positions covering 0–100% of the recording. Source acoustic rows use input timing; synthesis rows use target timing.
-Normalized positions do not guarantee phoneme boundaries align across words. Decoder rows retain reference phoneme positions, excluding SOS/EOS/PAD.
-Four model curves show V1/V2 targets × harmony/disharmony, with solid V1 and dashed V2 lines. The raw input has two shared gray V1/V2 curves.
-Shading shows ±1 sample SD across runs where at least two scores are available. The same word-fold assignments are restricted to each structure;
-folds are not mixed across model stages or representations. Blank points indicate insufficient samples, classes, or valid fits.</p>
+<label>Analysis <select id="analysis-type"><option value="vowels">Vowel-interval logistic regression</option>
+<option value="timeline">Word-timeline logistic regression</option><option value="rsa">Representational similarity</option><option value="abx">ABX</option></select></label>
+<details open><summary>Analysis notes</summary>
+<p>Each analysis has independent before/after-training tabs. Conditions use harmony #D53E4F and disharmony #3288BD;
+T1 uses solid lines and T2 dashed lines. Both backness and height use full opacity. Logistic regression and ABX summarize runs by their arithmetic mean,
+with ±1 sample SD when at least two scores are available. Missing scores remain blank. Connecting discrete representations does not imply a continuous trajectory.</p>
+<p>RDM presentation: for each representation and run, Euclidean distances are divided by one mean token-pair distance pooled across both stages and vowel positions.
+The same divisor is used before and after training. Category matrices are then averaged equally across runs.
+All displayed RDMs share one viridis scale across settings and stages. Normalization changes the displayed distances, not RSA correlations.
+Raw input is a separate reference row, averaged once per matched run.</p>
+<p>Vowel-interval logistic regression has four source-vowel → target-vowel figures, each with backness/height panels.
+Nine representations lie on the x axis; gray horizontal lines show the corresponding raw-input score, with repeated uncertainty.
+Each run/condition/stage/representation/task uses five-fold word-type cross-validation and an L2 logistic regression
+(C=1, balanced class weights). Standardization is fitted only on each training fold. Repeated underlying words share folds;
+balanced accuracy is calculated from pooled held-out predictions. Same-vowel tasks measure segmental information; cross-vowel tasks measure contextual information accessible to the classifier.</p>
+<p>Word-timeline logistic regression fits separate classifiers per timestep and word structure. Each figure has nine representation rows,
+with backness [raw input, V1, V2] followed by height [raw input, V1, V2]. Raw panels show gray solid V1 and dashed V2 target curves.
+Acoustic sequences exclude padding and are interpolated to 21 positions; decoder outputs retain their phoneme order and are displayed at equal-slot centers.
+Gray background grid lines divide progress into one equal region per phoneme. This grid is schematic: no acoustic boundaries or analysis inputs are realigned.
+Shading shows ±1 sample SD across runs. Source rows use input timing; synthesis rows use target timing.</p>
+<p>Both saved models (epoch −1 and the requested final epoch) run without text/audio teacher forcing.
+Encoder outputs separate layers and directions; LSTM vectors are hidden outputs, not cells. Vowel-interval vectors average over reference source intervals for raw input/encoder,
+and target intervals for synthesis; decoder vectors use reference target vowel positions. Reference locations need not align to untrained activity.</p>
+<p>Language/property/direction settings remain separate. Inputs and classifier folds must match within corresponding runs across models/conditions.
+Common exclusions remove segmentation errors or invalid vectors from all matching comparisons. Adding a matching run recomputes affected scores.
+Different runs may contain different test words. ABX same/different-phoneme cases appear as separate figures; details and eligibility counts are below that analysis.</p></details>
 <script>__PLOTLY__</script>__SECTIONS__
 <script>function selectAnalysis(){
  const setting=document.getElementById('analysis-setting').value,type=document.getElementById('analysis-type').value;
@@ -1320,7 +1294,7 @@ folds are not mixed across model stages or representations. Blank points indicat
 
 
 def rebuild_report(report_file=None):
-    """Rebuild plots from cached initial/final vectors and classification scores."""
+    """Rebuild the four analyses from cached initial/final vectors and scores."""
     report_file = Path(hp.interpretability_report if report_file is None else report_file).resolve()
     write_report(report_file.parent / (report_file.stem + "_vowels_data"), report_file)
     return str(report_file)
