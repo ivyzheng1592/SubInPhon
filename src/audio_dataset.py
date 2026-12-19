@@ -112,7 +112,9 @@ class AudioDataset(Dataset):
 
     def _load_wav(self, wav_path: str) -> Tuple[torch.Tensor, int]:
         sr, signal = wavfile.read(wav_path)
-        signal = signal.astype(np.float32) / float(np.iinfo(np.int16).max)
+        # Match TorchCodec's signed PCM16 scaling, where the minimum maps to -1.
+        pcm_scale = -float(np.iinfo(np.int16).min)
+        signal = signal.astype(np.float32) / pcm_scale
         signal = signal[np.newaxis, :]
 
         return torch.from_numpy(signal), sr
