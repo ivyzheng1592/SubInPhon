@@ -12,6 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import hyper_params as hp
 
+PROBE_TIMEOUT_SECONDS = 15
+PROGRESS_INTERVAL = 100
+
 
 def check_wav(ffprobe: str, path: Path) -> list[str]:
     result = subprocess.run(
@@ -22,6 +25,7 @@ def check_wav(ffprobe: str, path: Path) -> list[str]:
         ],
         capture_output=True,
         text=True,
+        timeout=PROBE_TIMEOUT_SECONDS,
     )
     if result.returncode != 0 or result.stderr.strip():
         return [result.stderr.strip() or f"ffprobe exited with status {result.returncode}"]
@@ -57,19 +61,27 @@ def main() -> int:
     if ffprobe is None:
         parser.error("ffprobe is required and must be on PATH (it comes with FFmpeg)")
 
+    print(f"Searching for WAV files under {directory}", flush=True)
     wav_files = sorted(path for path in directory.rglob("*") if path.suffix.lower() == ".wav"
                        and not path.is_dir())
     if not wav_files:
         parser.error(f"no WAV files found under {directory}")
 
+    total = len(wav_files)
+    print(f"Found {total:,} WAV files. Checking formats.", flush=True)
     failed = 0
-    for path in wav_files:
-        problems = check_wav(ffprobe, path)
+    for index, path in enumerate(wav_files, start=1):
+        try:
+            problems = check_wav(ffprobe, path)
+        except subprocess.TimeoutExpired:
+            problems = [f"ffprobe timed out after {PROBE_TIMEOUT_SECONDS} seconds"]
         if problems:
             failed += 1
-            print(f"{path.relative_to(directory)}: {'; '.join(problems)}")
+            print(f"{path.relative_to(directory)}: {'; '.join(problems)}", flush=True)
+        if index == 1 or index % PROGRESS_INTERVAL == 0:
+            print(f"Progress: {index:,}/{total:,} checked, {failed:,} failed.", flush=True)
 
-    print(f"Checked {len(wav_files)} WAV files. {len(wav_files) - failed} passed, {failed} failed.")
+    print(f"Checked {total:,} WAV files. {total - failed:,} passed, {failed:,} failed.", flush=True)
     return int(failed > 0)
 
 
