@@ -52,7 +52,6 @@ class AudioDataset(Dataset):
         self.n_samples = hp.n_samples
         self.n_mels = hp.n_mels
         self.hop_length = hp.hop_length
-        self.n_frames = hp.n_frames
 
         # audio transformation
         self.wav2mel = wav2mel
@@ -88,6 +87,9 @@ class AudioDataset(Dataset):
         src_audio = self._resampling(src_audio, src_sr)
         trg_audio = self._resampling(trg_audio, trg_sr)
 
+        # pad waveforms to the same length
+        src_audio, trg_audio = self._padding(src_audio, trg_audio)
+
         # transform source and target audio
         if self.wav2mel:  # [n_channels, n_freq, dur]
             src_audio = self._wav_to_mel(src_audio)
@@ -95,8 +97,6 @@ class AudioDataset(Dataset):
         if self.power2db:
             src_audio = self._power_to_db(src_audio)
             trg_audio = self._power_to_db(trg_audio)
-        # pad source and target audio to the same length
-        src_audio, trg_audio = self._padding(src_audio, trg_audio)
 
         # get source text
         src = self.ur_words[index]
@@ -127,21 +127,14 @@ class AudioDataset(Dataset):
         return signal
 
     def _padding(self, signal1: torch.Tensor, signal2: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        # select the padded length and padding value.
-        max_length = self.n_frames if self.wav2mel else self.n_samples
-        padding_value = -100.0 if self.power2db else 0.0
-
-        # in this project, we are padding to a maximum length
-        # so we expect all length_signal < self.n_frames or self.n_samples
         length_signal1 = signal1.shape[-1]
         length_signal2 = signal2.shape[-1]
         assert (
-            length_signal1 <= max_length and length_signal2 <= max_length
-        ), f"Audio must have at most {max_length} positions!"
+            length_signal1 <= self.n_samples and length_signal2 <= self.n_samples
+        ), f"Audio must have at most {self.n_samples} samples before padding!"
 
-        # append padding
-        signal1 = torch.nn.functional.pad(signal1, (0, max_length - length_signal1), value=padding_value)
-        signal2 = torch.nn.functional.pad(signal2, (0, max_length - length_signal2), value=padding_value)
+        signal1 = torch.nn.functional.pad(signal1, (0, self.n_samples - length_signal1))
+        signal2 = torch.nn.functional.pad(signal2, (0, self.n_samples - length_signal2))
         return signal1, signal2
 
     def remove_padding(self, mel: torch.Tensor) -> torch.Tensor:

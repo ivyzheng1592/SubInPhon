@@ -321,9 +321,9 @@ class AudioSeq2Seq(nn.Module):
         synthesizer_attentions = torch.zeros(aud_trg_len, hp.batch_size, aud_src_len).to(self.device)
         # attentions = [aud_trg_len, batch_size, aud_src_len]
 
-        # first input spectrogram frame is -100
-        synthesizer_input = torch.full(
-            (hp.batch_size, self.audio_output_dim), -100.0, device=self.device
+        # Use a zero start input to predict frame 0.
+        synthesizer_input = torch.zeros(
+            hp.batch_size, self.audio_output_dim, device=self.device
         )
         hidden = torch.zeros(self.audio_n_layers, hp.batch_size, self.hidden_dim).to(self.device)
         cell = torch.zeros(self.audio_n_layers, hp.batch_size, self.hidden_dim).to(self.device)
