@@ -4,7 +4,7 @@ SubInPhon is a research codebase for learning phonological patterns with sequenc
 
 - `text`: UR-to-SR prediction from symbolic strings
 - `feature`: UR-to-SR prediction with phonological feature embeddings
-- `audio`: speech-to-text-and-spectrogram modeling from source audio
+- `audio_t1` and `audio_t2`: speech-to-text-and-spectrogram modeling with Translatotron 1 or 2
 
 The project currently centers on generated datasets for two pattern families:
 
@@ -53,7 +53,7 @@ pip install -r requirements.txt
 
 ## Quick Start
 
-Run commands from the repository root. Defaults are audio, T1, and `EnglishBH_shortened`.
+Run commands from the repository root. The defaults are `audio_t1` and `EnglishBH_shortened`.
 
 For text and feature experiments, set `directionality = ["l2r", "r2l"]` in `src/hyper_params.py`. Run the EnglishBH configuration used in the papers with:
 
@@ -67,10 +67,10 @@ For the other text and feature configurations, use the language, property, and s
 For the audio experiment, first set `directionality = ["l2r"]` and configure `audio_root` in `src/hyper_params.py`. Supply the WAV files and TextGrids described under Data Expectations, then run:
 
 ```bash
-python3 src/main.py --modality audio --lang-name EnglishBH_shortened --property "" --data-proportion 1.0
+python3 src/main.py --modality audio_t1 --lang-name EnglishBH_shortened --property "" --data-proportion 1.0
 ```
 
-The audio model defaults to `t1`; `--audio-model t2` selects the other implementation. These commands use the default two runs. Set `--runs` and `--trial-num` as needed.
+Use `--modality audio_t2` for Translatotron 2. These commands use the default two runs. Set `--runs` and `--trial-num` as needed.
 
 ## Current Language Entries
 
@@ -103,6 +103,8 @@ The text, feature, and audio experiments used the following settings:
 - `inspection`: skip training and inspect existing checkpoints.
 - `interpretability` (audio only): skip training and other inspection; compare vowel-feature classification in raw acoustic input and saved epoch −1/final models.
 
+Interpretability automatically looks for the legacy `aud` checkpoint pair if the selected run's `aud_t1` or `aud_t2` checkpoint directory is absent. If the model-specific directory exists, both checkpoints must be there. The selected modality must match the architecture of any legacy checkpoints.
+
 Training is followed by attention and embedding inspection. Inspection and interpretability modes require the original trial ID, matching settings, and saved checkpoints in the expected output directories.
 
 Use `--resume-model-file PATH` to continue training from a saved model. It restores weights and the next epoch number, but not optimizer state; `--n-epochs` is the total epoch limit.
@@ -111,11 +113,10 @@ Use `--resume-model-file PATH` to continue training from a saved model. It resto
 
 `src/main.py` supports:
 
-- `--modality {text,feature,audio}`
+- `--modality {text,feature,audio_t1,audio_t2}`
 - `--trial-num TRIAL_ID`
 - `--runs N | START:STOP[:STEP]`
 - `--data-proportion FLOAT`
-- `--audio-model {t1,t2}`
 - `--n-epochs INT`
 - `--save-epochs INT`
 - `--base-seed INT`
@@ -205,7 +206,7 @@ Each experiment writes to:
 output/{trial_num}_{lang_name}[_{property}]_{modality_suffix}/
 ```
 
-The suffix is `txt` for text, `fea` for feature, and `aud` for audio.
+The suffix is `txt`, `fea`, `aud_t1`, or `aud_t2`. The same suffix identifies the modality in run filenames and accuracy/prediction CSV rows.
 
 Typical outputs include:
 

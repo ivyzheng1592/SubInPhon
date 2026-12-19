@@ -221,10 +221,12 @@ def feature(trial_num: str, runs: range, resume_model_file: Optional[str] = None
                     rep.evaluate_embedding()
 
 
-def audio(trial_num: str, runs: range, resume_model_file: Optional[str] = None) -> None:
+def audio(audio_model: str, trial_num: str, runs: range, resume_model_file: Optional[str] = None) -> None:
     os.makedirs(os.path.join(
         "output",
-        "_".join(part for part in [trial_num, hp.lang_name, hp.property, "aud"] if part),
+        "_".join(part for part in [
+            trial_num, hp.lang_name, hp.property, f"aud_{audio_model}",
+        ] if part),
     ),
                 exist_ok=True)
 
@@ -268,7 +270,7 @@ def audio(trial_num: str, runs: range, resume_model_file: Optional[str] = None) 
                 text_output_dim = len(dataset.sr_alphabet)
                 audio_output_dim = hp.n_mels
 
-                if hp.audio_model == "t1":
+                if audio_model == "t1":
                     seq2seq = AudioSeq2SeqT1(
                         encoder_input_dim,
                         decoder_input_dim,
@@ -288,11 +290,32 @@ def audio(trial_num: str, runs: range, resume_model_file: Optional[str] = None) 
                     )
 
                 print(" - Preparing data recorder:")
+                modality_suffix = f"aud_{audio_model}"
+                if hp.run_mode == "interpretability":
+                    # Check before the recorder creates the model directory.
+                    result_root = "_".join(part for part in [hp.lang_name, hp.property, modality_suffix] if part)
+                    run_tail = f"{directionality}_{condition}_run{run_num}_model_files"
+                    model_dir = os.path.join(
+                        "output", f"{trial_num}_{result_root}", f"{result_root}_model_files",
+                        f"{result_root}_{run_tail}",
+                    )
+                    if not os.path.exists(model_dir):
+                        legacy_root = "_".join(part for part in [hp.lang_name, hp.property, "aud"] if part)
+                        legacy_dir = os.path.join(
+                            "output", f"{trial_num}_{legacy_root}", f"{legacy_root}_model_files",
+                            f"{legacy_root}_{run_tail}",
+                        )
+                        if not os.path.isdir(legacy_dir):
+                            raise FileNotFoundError(
+                                f"No interpretability checkpoint directory at {model_dir} or {legacy_dir}"
+                            )
+                        modality_suffix = "aud"
+                        print(f"Interpretability: using legacy checkpoint directory {legacy_dir}")
                 recorder = AudioRecorder(
                     dataset,
                     trial_num,
                     language,
-                    "aud",
+                    modality_suffix,
                     directionality,
                     condition,
                     run_num,
@@ -328,11 +351,10 @@ def run_experiment(
     runs: range,
     resume_model_file: Optional[str] = None,
 ) -> None:
-    if hp.run_mode == "interpretability" and modality != "audio":
-        raise ValueError("Interpretability mode is available for audio models only")
     if modality == "text":
         text(trial_num, runs, resume_model_file=resume_model_file)
     elif modality == "feature":
         feature(trial_num, runs, resume_model_file=resume_model_file)
     else:
-        audio(trial_num, runs, resume_model_file=resume_model_file)
+        audio_model = modality.removeprefix("audio_")
+        audio(audio_model, trial_num, runs, resume_model_file=resume_model_file)

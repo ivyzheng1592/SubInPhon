@@ -8,11 +8,10 @@ import hyper_params as hp
 
 """
 Command-line arguments:
-- --modality {text,feature,audio}
+- --modality {text,feature,audio_t1,audio_t2}
 - --trial-num TRIAL_ID
 - --runs N | START:STOP[:STEP]
 - --data-proportion FLOAT
-- --audio-model {t1,t2}
 - --n-epochs INT
 - --save-epochs INT
 - --base-seed SEED
@@ -28,9 +27,9 @@ Typical examples:
 - python3 src/main.py --modality text --lang-name EnglishBH_shortened --runs 0:2 --device cpu
 - python3 src/main.py --base-seed 2026
 - python3 src/main.py --data-proportion 0.2 --n-epochs 20 --save-epochs 5
-- python3 src/main.py --audio-model t2
+- python3 src/main.py --modality audio_t2
 - python3 src/main.py --lang-name EnglishBH_expanded --property nonidentical
-- python3 src/main.py --modality audio --resume-model-file /path/to/model_seq2seq.pth
+- python3 src/main.py --modality audio_t1 --resume-model-file /path/to/model_seq2seq.pth
 
 Set these directly in hyper_params.py:
 - property
@@ -67,8 +66,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run SubInPhon experiments.")
     parser.add_argument(
         "--modality",
-        choices=("text", "feature", "audio"),
-        default="audio",
+        choices=("text", "feature", "audio_t1", "audio_t2"),
+        default="audio_t1",
         help="Experiment modality to run.",
     )
     parser.add_argument(
@@ -86,12 +85,6 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Override hp.data_proportion for this run.",
-    )
-    parser.add_argument(
-        "--audio-model",
-        choices=("t1", "t2"),
-        default=None,
-        help="Override hp.audio_model for this run.",
     )
     parser.add_argument(
         "--n-epochs",
@@ -147,7 +140,8 @@ def _write_run_config(args: argparse.Namespace, trial_num: str, runs: range) -> 
     modality_suffix = {
         "text": "txt",
         "feature": "fea",
-        "audio": "aud",
+        "audio_t1": "aud_t1",
+        "audio_t2": "aud_t2",
     }[args.modality]
     result_dir = os.path.join(
         "output",
@@ -167,7 +161,11 @@ def _write_run_config(args: argparse.Namespace, trial_num: str, runs: range) -> 
 
     with open(config_file, "w") as f:
         f.write("mandatory_input_arguments:\n")
-        f.write(f"modality: {args.modality}\n")
+        if args.modality.startswith("audio_"):
+            f.write(f"modality: {modality_suffix}\n")
+            f.write(f"cli_modality: {args.modality}\n")
+        else:
+            f.write(f"modality: {args.modality}\n")
         f.write(f"resolved_trial_num: {trial_num}\n")
         f.write(f"resolved_runs: {list(runs)}\n\n")
 
@@ -180,8 +178,6 @@ def main() -> None:
     args = _build_parser().parse_args()
     if args.data_proportion is not None:
         hp.data_proportion = args.data_proportion
-    if args.audio_model is not None:
-        hp.audio_model = args.audio_model
     if args.n_epochs is not None:
         hp.n_epochs = args.n_epochs
     if args.save_epochs is not None:
@@ -198,7 +194,7 @@ def main() -> None:
         hp.pred_log = args.pred_log
     if args.device is not None:
         hp.device = args.device
-    if hp.run_mode == "interpretability" and args.modality != "audio":
+    if hp.run_mode == "interpretability" and not args.modality.startswith("audio_"):
         raise ValueError("Interpretability mode is available for audio models only")
 
     trial_num = _resolve_trial_num(args.trial_num)
@@ -208,7 +204,6 @@ def main() -> None:
     print(
         f"Run mode={hp.run_mode} pred_log={hp.pred_log} device={hp.device} "
         f"data_proportion={hp.data_proportion} "
-        f"audio_model={hp.audio_model} "
         f"n_epochs={hp.n_epochs} save_epochs={hp.save_epochs} "
         f"base_seed={hp.base_seed} lang_name={hp.lang_name} property={hp.property} "
         f"runs={list(runs)} trial_num={trial_num}"

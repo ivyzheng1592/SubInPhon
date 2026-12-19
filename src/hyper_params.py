@@ -57,7 +57,6 @@ text_data_split_ratio = [0.8, 0.1, 0.1]
 audio_data_split_ratio = [0.8, 0.1, 0.1]
 
 # Model hyperparameters
-audio_model = "t1"  # "t1" or "t2"
 embedding_dim = 11  # original=300
 prenet_dim = 64
 text_hidden_dim = 4  # original=256

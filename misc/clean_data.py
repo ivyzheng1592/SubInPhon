@@ -90,7 +90,7 @@ def is_included_run(run_df: pd.DataFrame, included_run_df: pd.DataFrame) -> bool
 
 def relabel_columns(df: pd.DataFrame) -> pd.DataFrame:
     labeled_df = df.copy()
-    labeled_df["model"] = labeled_df["modality"].map({"txt": "segment"}).fillna("feature")
+    labeled_df["model"] = labeled_df["modality"].replace({"txt": "segment", "fea": "feature"})
     labeled_df["directionality"] = labeled_df["directionality"].map(
         {"l2r": "left-to-right"}
     ).fillna("right-to-left")
@@ -576,6 +576,11 @@ def clean_acc(
 
     all_acc_df = pd.concat(frames, ignore_index=True)
     all_acc_df["property"] = all_acc_df["property"].fillna("")
+    # Audio logs store text-prediction accuracy and loss under separate names.
+    for generic, audio_metric in (("acc", "pred_acc"), ("loss", "pred_loss")):
+        if audio_metric in all_acc_df:
+            values = all_acc_df[audio_metric]
+            all_acc_df[generic] = all_acc_df[generic].fillna(values) if generic in all_acc_df else values
 
     failed_run_keys_df = (
         all_acc_df[
