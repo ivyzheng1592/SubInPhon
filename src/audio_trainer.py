@@ -93,8 +93,8 @@ class AudioTrainer:
             train_acc = self.recorder.record_pred(epoch, "train", train_src, train_trg, train_pred)
             eval_acc = self.recorder.record_pred(epoch, eval_record_type, eval_src, eval_trg, eval_pred)
             # record accuracy
-            self.recorder.record_acc(epoch, "train", train_rec_loss, train_pred_loss, train_acc)
-            self.recorder.record_acc(epoch, eval_record_type, eval_rec_loss, eval_pred_loss, eval_acc)
+            self.recorder.record_acc(epoch, "train", train_rec_loss, train_pred_loss, train_duration_loss, train_acc)
+            self.recorder.record_acc(epoch, eval_record_type, eval_rec_loss, eval_pred_loss, eval_duration_loss, eval_acc)
 
             print(f"Epoch {epoch} Train Reconstruction Task Loss: {train_rec_loss:7.3f} "
                   f"| Train Prediction Task Loss: {train_pred_loss:7.3f} "

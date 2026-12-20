@@ -31,7 +31,8 @@ class AudioRecorder(TextRecorder):
             'trial_num': [], 'language': [], 'modality': [],
             'directionality': [], 'property': [], 'condition': [], 
             'run_num': [], 'epoch': [], 'record_type': [],
-            'rec_loss': [], 'pred_loss': [], 'pred_acc': []
+            'rec_loss': [], 'pred_loss': [], 'duration_loss': [],
+            'pred_acc': []
         }
 
         # Create the audio embedding store.
@@ -85,6 +86,7 @@ class AudioRecorder(TextRecorder):
         record_type: str,
         rec_loss: float,
         pred_loss: float,
+        duration_loss: float,
         pred_acc: float,
     ) -> None:
         # add current accuracy data to the accuracy data storage
@@ -92,6 +94,7 @@ class AudioRecorder(TextRecorder):
         self.acc_store['rec_loss'].append(rec_loss)
         self.acc_store['pred_loss'].append(pred_loss)
         self.acc_store['pred_acc'].append(pred_acc)
+        self.acc_store["duration_loss"].append(duration_loss)
 
     # Read the two vowel intervals from the TextGrid phones tier.
     def read_vowel_intervals(
