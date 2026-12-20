@@ -112,6 +112,9 @@ class AudioDataset(Dataset):
 
     def _load_wav(self, wav_path: str) -> Tuple[torch.Tensor, int]:
         sr, signal = wavfile.read(wav_path)
+        assert np.issubdtype(signal.dtype, np.int16), (
+            f"Expected signed 16-bit PCM samples in {wav_path}, got {signal.dtype}"
+        )
         # Match TorchCodec's signed PCM16 scaling, where the minimum maps to -1.
         pcm_scale = -float(np.iinfo(np.int16).min)
         signal = signal.astype(np.float32) / pcm_scale

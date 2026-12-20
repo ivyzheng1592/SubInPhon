@@ -259,7 +259,7 @@ class AudioTrainer:
             # txt_atts = [txt_trg_len, batch_size, aud_src_len]
             # aud_atts = [aud_trg_len, batch_size, aud_src_len]
 
-            src_txt, src_aud, trg_txt, _ = input
+            src_txt, src_aud, trg_txt, trg_aud = input
             # src_txt = [txt_src_len, batch_size]
             # src_aud = [batch_size, n_channels, n_freq, aud_src_len]
             # trg_txt = [txt_trg_len, batch_size]
@@ -286,11 +286,12 @@ class AudioTrainer:
 
                 # convert spectrograms
                 # include only the parts of spectrogram that not paddings
-                non_zeros = self.recorder.dataset.remove_padding(ur_spec)
-                ur_spec = ur_spec[:, non_zeros]
-                pred_sr_spec = pred_sr_spec[:, non_zeros]
-                txt_att = txt_att[:, non_zeros]
-                aud_att = aud_att[non_zeros, :][:, non_zeros]
+                source_frames = self.recorder.dataset.remove_padding(ur_spec)
+                target_frames = self.recorder.dataset.remove_padding(trg_aud[i, 0])
+                ur_spec = ur_spec[:, source_frames]
+                pred_sr_spec = pred_sr_spec[:, target_frames]
+                txt_att = txt_att[:, source_frames]
+                aud_att = aud_att[target_frames][:, source_frames]
 
                 # plot attention
                 txt_att_plot = os.path.join(
