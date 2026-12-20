@@ -44,14 +44,14 @@ class AudioTrainer:
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 
         duration_loss = torch.zeros((), device=spec.device)
+        # a target frame is valid when at least one mel bin differs from padding (-100)
+        valid_frames = trg_aud.ne(-100).any(dim=2, keepdim=True)
 
         if pred_durations is not None:
             # summarize the masked durations over text slots
             pred_total_durations = pred_durations.squeeze(-1).sum(dim=0)
             # summarize total duration of target audio, ignoring padding (-100)
-            valid_frames = torch.any(torch.ne(trg_aud, -100), dim=2).squeeze(1)
-            target_total_durations = valid_frames.sum(dim=1).to(trg_aud.dtype)
-
+            target_total_durations = valid_frames[:, 0, 0].sum(dim=1).to(trg_aud.dtype)
             duration_loss = 0.01 * F.mse_loss(pred_total_durations, target_total_durations)
 
         # remove the <SOS> token from output and target and reshape for loss calculation
@@ -61,10 +61,9 @@ class AudioTrainer:
         trg_txt = trg_txt[1:].view(-1)
         # trg = [(trg_len - 1) * batch_size]
 
-        # detect padded 0s from target spectrogram for loss calculation
-        weight = torch.where(torch.eq(trg_aud, -100), 0.0, 1.0)
-        
-        rec_loss = F.l1_loss(spec, trg_aud, reduction='mean', weight=weight)
+        # score every bin in a valid frame and exclude entire padding frames
+        weight = valid_frames.expand_as(trg_aud).to(spec.dtype)
+        rec_loss = F.l1_loss(spec, trg_aud, reduction="mean", weight=weight)
         pred_loss = F.cross_entropy(output, trg_txt, ignore_index=hp.special_tokens.index(hp.pad_token))
 
         return rec_loss, pred_loss, duration_loss

@@ -321,10 +321,8 @@ class AudioSeq2Seq(nn.Module):
         synthesizer_attentions = torch.zeros(aud_trg_len, hp.batch_size, aud_src_len).to(self.device)
         # attentions = [aud_trg_len, batch_size, aud_src_len]
 
-        # Use a zero start input to predict frame 0.
-        synthesizer_input = torch.zeros(
-            hp.batch_size, self.audio_output_dim, device=self.device
-        )
+        # use a zero start input to predict frame 0
+        synthesizer_input = torch.zeros(hp.batch_size, self.audio_output_dim, device=self.device)
         hidden = torch.zeros(self.audio_n_layers, hp.batch_size, self.hidden_dim).to(self.device)
         cell = torch.zeros(self.audio_n_layers, hp.batch_size, self.hidden_dim).to(self.device)
         
@@ -373,6 +371,9 @@ class AudioSeq2Seq(nn.Module):
 if __name__ == "__main__":
     import torchinfo
 
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using {device} device")
+    
     print(" - Initializing model:")
     encoder_input_dim = 128
     decoder_input_dim = 30
@@ -380,13 +381,24 @@ if __name__ == "__main__":
     text_output_dim = 30
     audio_output_dim = 128
 
-    seq2seq = AudioSeq2Seq(encoder_input_dim, decoder_input_dim, synthesizer_input_dim,
-                           text_output_dim, audio_output_dim, 'cpu').to('cpu')
+    seq2seq = AudioSeq2Seq(
+        encoder_input_dim,
+        decoder_input_dim, 
+        synthesizer_input_dim,
+        text_output_dim, 
+        audio_output_dim,
+        device,
+    ).to(device)
 
     # inspect model structure
-    torchinfo.summary(seq2seq, #input_size=[(6, 32), (32, 1, 128, 94), (6, 32), (32, 1, 128, 94)],
-                      #dtypes=[torch.long, torch.float32, torch.long, torch.float32],
-                      device='cpu')
+    input_size = [(6, 32), (32, 1, 128, 94), (6, 32), (32, 1, 128, 94)]
+    dtypes = [torch.long, torch.float32, torch.long, torch.float32]
+    inputs = tuple(torch.zeros(size, dtype=dtype, device=device) for size, dtype in zip(input_size, dtypes))
+    torchinfo.summary(
+        seq2seq,
+        input_data=[inputs],
+        device=device
+    )
 
     # inspect model parameters
     for name, param in seq2seq.named_parameters():

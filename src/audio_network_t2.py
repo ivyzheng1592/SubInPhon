@@ -459,10 +459,8 @@ class AudioSeq2Seq(nn.Module):
         synthesizer_outputs = torch.zeros(aud_trg_len, hp.batch_size, self.audio_output_dim).to(self.device)
         # synthesizer_outputs = [aud_trg_len, batch_size, aud_output_dim]
         
-        # Use a zero start input to predict frame 0.
-        synthesizer_input = torch.zeros(
-            hp.batch_size, self.audio_output_dim, device=self.device
-        )
+        # use a zero start input to predict frame 0
+        synthesizer_input = torch.zeros(hp.batch_size, self.audio_output_dim, device=self.device)
         # synthesizer_input = [batch_size, n_freq]
         hidden = torch.zeros(self.synthesizer.n_layers, hp.batch_size, self.hidden_dim, device=self.device)
         cell = torch.zeros(self.synthesizer.n_layers, hp.batch_size, self.hidden_dim, device=self.device)
@@ -488,8 +486,8 @@ class AudioSeq2Seq(nn.Module):
         postnet_outputs = postnet_outputs + synthesizer_outputs
         # postnet_outputs = [batch_size, 1, aud_output_dim, aud_trg_len]
 
-        # Project the linguistic attention through Gaussian upsampling so the acoustic path
-        # has a source-speech attention view aligned to output spectrogram frames.
+        # project the linguistic attention through Gaussian upsampling
+        # so the acoustic path has a source-speech attention view aligned to output spectrogram frames
         synthesizer_attentions = torch.einsum("tbo,tbs->obs", gaussian_weights, decoder_attentions)
         # synthesizer_attentions = [aud_trg_len, batch_size, aud_src_len]
 
@@ -509,11 +507,12 @@ if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using {device} device")
 
-    encoder_input_dim = hp.n_mels
+    print(" - Initializing model:")
+    encoder_input_dim = 128
     decoder_input_dim = 30
-    synthesizer_input_dim = hp.n_mels
+    synthesizer_input_dim = 128
     text_output_dim = 30
-    audio_output_dim = hp.n_mels
+    audio_output_dim = 128
 
     seq2seq = AudioSeq2Seq(
         encoder_input_dim,
@@ -524,17 +523,16 @@ if __name__ == "__main__":
         device,
     ).to(device)
 
+    # inspect model structure
+    input_size = [(6, 32), (32, 1, 128, 94), (6, 32), (32, 1, 128, 94)]
+    dtypes = [torch.long, torch.float32, torch.long, torch.float32]
+    inputs = tuple(torch.zeros(size, dtype=dtype, device=device) for size, dtype in zip(input_size, dtypes))
     torchinfo.summary(
         seq2seq,
-        input_size=[
-            (32, 7),
-            (32, 1, hp.n_mels, 94),
-            (32, 7),
-            (32, 1, hp.n_mels, 94),
-        ],
-        dtypes=[torch.long, torch.float, torch.long, torch.float],
-        device=device,
+        input_data=[inputs],
+        device=device
     )
 
+    # inspect model parameters
     for name, param in seq2seq.named_parameters():
         print(name, param.data.shape)
