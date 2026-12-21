@@ -58,21 +58,25 @@ def _classification_split(recorder, indices):
     words = [recorder.dataset.annotations.iloc[index].ur_string for index in indices]
     unique_words = sorted(set(words))
     features = {}
+
     for word in unique_words:
         vowels = [char for char in word if char in recorder.language.vowel]
         features[word] = [
             recorder.language.vowel[vowel][feature]
             for vowel in vowels for feature in (0, 1)
         ]
+
     eligible_words = unique_words
     labels = {}
     targets = np.full((len(words), 4), -1, dtype=int)
+
     for task_index, task in enumerate(TARGET_FEATURES):
         classes = sorted({features[word][task_index] for word in eligible_words})
         labels[task] = classes
         lookup = {label: i for i, label in enumerate(classes)}
         for i, word in enumerate(words):
             targets[i, task_index] = lookup[features[word][task_index]]
+
     word_folds = {}
     strategy = "Unavailable: fewer than five eligible underlying word types"
     if len(eligible_words) >= 5:
@@ -87,6 +91,7 @@ def _classification_split(recorder, indices):
         for fold, (_, test) in enumerate(splitter.split(eligible_words, strata)):
             for index in test:
                 word_folds[eligible_words[index]] = fold
+
     folds = np.array([word_folds.get(word, -1) for word in words], dtype=int)
     manifest = {
         "seed": hp.base_seed, "fold_count": 5, "strategy": strategy,
@@ -94,6 +99,7 @@ def _classification_split(recorder, indices):
         "words": [{"ur": word, "fold": word_folds.get(word, -1), "features": features.get(word)} for word in unique_words],
     }
     manifest["split_id"] = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()[:20]
+
     return targets, folds, manifest
 
 
@@ -101,6 +107,7 @@ def _probe(values, targets, folds, seed):
     valid = np.isfinite(values).all(axis=1) & (folds >= 0) & (targets >= 0).all(axis=1)
     predictions = np.full(targets.shape, -1, dtype=int)
     folds_used = np.zeros(4, dtype=int)
+
     for fold in range(5):
         train = valid & (folds != fold)
         test = valid & (folds == fold)
@@ -121,7 +128,9 @@ def _probe(values, targets, folds, seed):
                 continue
             predictions[test, task_index] = classifier.predict(test_values)
             folds_used[task_index] += 1
+
     results = {}
+
     for task_index, task in enumerate(TARGET_FEATURES):
         evaluated = valid & (predictions[:, task_index] >= 0)
         labels = targets[evaluated, task_index]
@@ -131,11 +140,13 @@ def _probe(values, targets, folds, seed):
         results[task] = {"score": score, "available": int(valid.sum()), "evaluated": int(evaluated.sum()),
                          "folds_used": int(folds_used[task_index]),
                          "class_counts": [int((labels == value).sum()) for value in (0, 1)]}
+
     return results
 
 
 def _classify_vowels(vectors, rows, targets, folds, seed):
     results = {}
+
     for name, values in vectors.items():
         results[name] = {}
         for source in ("V1", "V2"):
@@ -144,11 +155,13 @@ def _classify_vowels(vectors, rows, targets, folds, seed):
             scores = _probe(values[selected], targets[word_indices], folds[word_indices], seed)
             for target, stats in scores.items():
                 results[name][f"{source}_to_{target}"] = stats
+
     return results
 
 
 def _classify_timelines(vectors, words, targets, folds, seed):
     results = {}
+
     for structure in sorted({word["structure"] for word in words}):
         selected = np.array([i for i, word in enumerate(words) if word["structure"] == structure], dtype=int)
         results[structure] = {}
@@ -160,6 +173,7 @@ def _classify_timelines(vectors, words, targets, folds, seed):
                 "timesteps": list(range(1, steps + 1)) if decoder else np.linspace(0, 100, steps).tolist(),
                 "tasks": {task: [score[task] for score in scores] for task in TARGET_FEATURES},
             }
+
     return results
 
 
@@ -176,12 +190,15 @@ def _pool_interval(sequence, interval, acous_mask):
     start, end, _ = interval
     if not (np.isfinite(start) and np.isfinite(end) and 0 <= start < end):
         raise ValueError(f"Invalid vowel interval: {interval}")
+
     left = int(round(start * hp.sample_rate / hp.hop_length))
     right = int(round(end * hp.sample_rate / hp.hop_length))
     right = max(left + 1, right)
     if left >= len(sequence) or right > len(sequence):
         raise ValueError(f"Vowel interval exceeds the acoustic window: {interval}")
+
     selected = acous_mask[left:right]
+
     return sequence[left:right][selected].mean(dim=0).numpy()
 
 
@@ -220,6 +237,7 @@ def _capture_hooks(model, captures):
 
     attention = model.attention if hasattr(model, "gaussian_upsample") else model.single_attention
     conditioning = model.gaussian_upsample if hasattr(model, "gaussian_upsample") else model.multi_attention
+
     return [encoder.register_forward_hook(encoder_hook), model.decoder.rnn.register_forward_hook(decoder_hook),
             model.synthesizer.rnn.register_forward_hook(synthesizer_hook), attention.register_forward_hook(context_hook),
             conditioning.register_forward_hook(conditioning_hook)]
@@ -227,23 +245,31 @@ def _capture_hooks(model, captures):
 
 def prepare_neural_repr(recorder, dataset):
     """Build stimulus identities, underlying targets and classification folds."""
+
     # Resolve test indices in the recorder's dataset.
     indices = np.arange(len(dataset))
+
     while isinstance(dataset, Subset):
         indices = np.asarray(dataset.indices)[indices]
         dataset = dataset.dataset
+
     if dataset is not recorder.dataset:
         raise ValueError("The evaluation loader must reference the recorder's dataset")
+
     indices = indices.tolist()
+
     # Record the identity and word structure of each test stimulus.
     inputs = []
+
     for test_index, index in enumerate(indices):
         row = recorder.dataset.annotations.iloc[index]
         identity = json.dumps([str(row.ur_var), str(row.ur_string)], ensure_ascii=False)
         inputs.append({"key": identity + "#0", "test_index": test_index,
                        "dataset_index": index, "ur": str(row.ur_string), "source": str(row.ur_var),
                        "structure": "".join("V" if char in recorder.language.vowel else "C" for char in row.ur_string)})
+
     targets, folds, split = _classification_split(recorder, indices)
+
     return dict(indices=indices, inputs=inputs, targets=targets, folds=folds, split=split)
 
 
@@ -256,6 +282,7 @@ def extract_neural_repr(model, recorder, eval_dataloader, test_info, intervals):
     text_steps = max(len(recorder.dataset.annotations.iloc[index].sr_string) for index in indices)
     handles = _capture_hooks(model, captures)
     offset = 0
+
     try:
         with torch.no_grad():
             for input, n_items in eval_dataloader:
@@ -279,6 +306,7 @@ def extract_neural_repr(model, recorder, eval_dataloader, test_info, intervals):
                     try:
                         underlying = [char for char in row.ur_string if char in recorder.language.vowel]
                         positions = [i for i, char in enumerate(row.sr_string) if char in recorder.language.vowel]
+
                         # Read and validate source and target vowel intervals.
                         references = []
                         for side in ('ur', 'sr'):
@@ -337,11 +365,13 @@ def extract_neural_repr(model, recorder, eval_dataloader, test_info, intervals):
     finally:
         for handle in handles:
             handle.remove()
+
     dimensions["raw_input"] = recorder.dataset.n_mels
     dimensions["generated_output"] = recorder.dataset.n_mels
     dimensions["target_acoustics"] = recorder.dataset.n_mels
     arrays = {name: np.stack(values).astype(np.float32) if values else np.empty((0, dimensions[name]), dtype=np.float32)
               for name, values in vectors.items()}
+
     return dict(arrays=arrays, rows=rows, skipped=skipped, timelines=timelines)
 
 
@@ -353,10 +383,13 @@ def _regression_vectors(arrays, stage, indices, timeline=False):
 
 def _analyze_regression(groups):
     buckets = {}
+
     for group in groups:
         info = group["info"]
         buckets.setdefault((*neural_repr_setting(info), info["run"]), []).append(group)
+
     raw_runs = []
+
     for key, matched in buckets.items():
         reference = matched[0]
         for group in matched[1:]:
@@ -397,6 +430,7 @@ def _analyze_regression(groups):
             other = group["arrays"]["raw_timeline"][group["word_indices"]]
             if raw_timeline.shape != other.shape or not np.allclose(raw_timeline, other, rtol=1e-5, atol=1e-5):
                 raise ValueError(f"Raw input timelines do not match for setting/run {key}")
+
         # Fit the shared input-acoustic classifiers.
         raw_scores = {
             "vowels": _classify_vowels(
@@ -410,6 +444,7 @@ def _analyze_regression(groups):
         }
         raw_runs.append({"setting": key[:3], "run": key[3], "scores": raw_scores["vowels"],
                          "timeline_scores": raw_scores["timeline"], "matched_words": len(common)})
+
     return raw_runs
 
 
@@ -433,6 +468,7 @@ def _rsa_values(group, stage, name):
 
 def _select_rsa_tokens(groups, metric="euclidean"):
     copies, buckets = [], {}
+
     for group in groups:
         view = dict(group)
         rows = group['info']['rows']
@@ -448,6 +484,7 @@ def _select_rsa_tokens(groups, metric="euclidean"):
         view['rsa_exclusions'] = {'direct_words': len(invalid), 'available_words': len(all_keys)}
         buckets.setdefault((*neural_repr_setting(group['info']), group['info']['run']), []).append((view, by_position, complete-invalid))
         copies.append(view)
+
     for matched in buckets.values():
         common = set.intersection(*(keys for _, _, keys in matched))
         ordered = sorted(common)
@@ -463,6 +500,7 @@ def _select_rsa_tokens(groups, metric="euclidean"):
                     raise ValueError('Gold target acoustics do not match across corresponding model runs')
                 if [first['info']['rows'][i]['surface_backness'] for i in first['selected']] != [peer['info']['rows'][i]['surface_backness'] for i in peer['selected']]:
                     raise ValueError('Target surface backness does not match across corresponding model runs')
+
     return copies
 
 
@@ -483,12 +521,14 @@ def _rsa_correlation(left, right, count, pairs=None, words=None):
 
 def _reference_rdms(group, metric):
     rows = [group['info']['rows'][i] for i in group['selected']]
+
     for name, values in (
         ('underlying_backness', _rsa_labels(group, rows, 'backness')),
         ('underlying_height', _rsa_labels(group, rows, 'height')),
     ):
         labels = np.array(values)
         yield name, (labels[:, None]!=labels[None, :]).astype(float)
+
     for name, representation in (('input_acoustics', 'raw_input'), ('target_acoustics', 'target_acoustics')):
         values = _rsa_values(group, 'final', representation)
         distances = cdist(values, values, metric=metric)
@@ -515,6 +555,7 @@ def _rsa_group(group, metric="euclidean"):
     faithful = labels['backness'][n:]==np.array([row['surface_backness'] for row in rows[n:]])
     subsets = {'faithful': np.flatnonzero(faithful), 'alternating': np.flatnonzero(~faithful)}
     category_layouts = {}
+
     for position, indices in [('V1', np.arange(n))]+[('V2_'+status, n+indices) for status, indices in subsets.items()]:
         phones = np.array([rows[i]['vowel'] for i in indices])
         pairs = np.triu_indices(len(indices), 1)
@@ -523,12 +564,14 @@ def _rsa_group(group, metric="euclidean"):
             'vowels': {vowel: (phones[pairs[0]]==vowel)&(phones[pairs[1]]==vowel) for vowel in sorted(set(phones.tolist()))},
             'counts': {vowel: int(np.sum(phones==vowel)) for vowel in set(phones.tolist())},
         }
+
     across_masks = {position: {
         'underlying_backness': labels['height'][layout['slice']][upper[0]]!=labels['height'][layout['slice']][upper[1]],
         'underlying_height': labels['backness'][layout['slice']][upper[0]]!=labels['backness'][layout['slice']][upper[1]],
     } for position, layout in positions.items()}
     references = {'within_position': {p: {} for p in positions}, 'cross_position': {status: {} for status in subsets},
                   'within_category': {p: {} for p in category_layouts}, 'across_category': {p: {} for p in positions}}
+
     for ref, matrix in _reference_rdms(group, metric):
         for position, layout in positions.items():
             values = matrix[layout['slice'], layout['slice']][upper]
@@ -542,8 +585,10 @@ def _rsa_group(group, metric="euclidean"):
             for position, layout in category_layouts.items():
                 values = matrix[np.ix_(layout['indices'], layout['indices'])][layout['pairs']]
                 references['within_category'][position][ref] = {vowel: _rank_values(values[mask]) for vowel, mask in layout['vowels'].items()}
+
     result = {}
     comparisons = [source+'_to_'+target for source in positions for target in positions]
+
     for stage in STAGES:
         result[stage] = {'within_position': {key: {} for key in comparisons}, 'cross_position': {status: {} for status in subsets},
                          'within_category': {p: {} for p in category_layouts}, 'within_category_average': {p: {} for p in category_layouts},
@@ -574,6 +619,7 @@ def _rsa_group(group, metric="euclidean"):
                 result[stage]['within_category_average'][position][name] = {ref: _vowel_average({vowel: scores[ref] for vowel, scores in within.items()}) for ref in acoustic_refs}
         for position, ranks in neural.items():
             result[stage]['neural'][position] = {first: {second: _rsa_correlation(ranks[first], ranks[second], n) for second in RSA_REPRS} for first in RSA_REPRS}
+
     return result
 
 
@@ -585,6 +631,7 @@ def _rsa_cross_pair(left, right, metric="euclidean"):
     positions = {position: {'slice': slice(index*n, (index+1)*n)}
                  for index, position in enumerate(('V1', 'V2'))}
     result = {}
+
     for stage in STAGES:
         result[stage] = {}
         ranks = {position: [{}, {}] for position in positions}
@@ -597,6 +644,7 @@ def _rsa_cross_pair(left, right, metric="euclidean"):
                     ranks[position][index][name] = _rank_values(matrix[layout['slice'], layout['slice']][upper])
         for position, (first_model, second_model) in ranks.items():
             result[stage][position] = {first: {second: _rsa_correlation(first_model[first], second_model[second], n) for second in RSA_REPRS} for first in RSA_REPRS}
+
     return result
 
 
@@ -605,13 +653,18 @@ def analyze_neural_repr(groups):
     raw_runs = _analyze_regression(groups)
     rsa_groups, rsa_pairs = {}, {}
     metric = 'euclidean'
+
     # Select matched vowel tokens and calculate each run's RSA scores.
     matched = _select_rsa_tokens(groups, metric)
+
     for group in matched:
         group['rsa'] = _rsa_group(group, metric)
+
     rsa_groups[metric] = matched
+
     # Compare corresponding T1 and T2 runs.
     pairs = []
+
     for left in matched:
         if left['info']['architecture'] != 't1':
             continue
@@ -628,5 +681,7 @@ def analyze_neural_repr(groups):
                 'left_info': left['info'], 'right_info': right['info'],
                 'scores': _rsa_cross_pair(left, right, metric),
             })
+
     rsa_pairs[metric] = pairs
+
     return dict(groups=groups, raw_runs=raw_runs, rsa_groups=rsa_groups, rsa_pairs=rsa_pairs)

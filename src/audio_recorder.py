@@ -230,7 +230,7 @@ class AudioRecorder(TextRecorder):
     ) -> None:
         # Read the vowel intervals from the TextGrid file.
         intervals = self.read_vowel_intervals(textgrid_file)
-        
+
         # Use placeholder rows when the TextGrid does not provide exactly two vowels.
         if len(intervals) != 2:
             for vowel_index in range(2):
@@ -248,7 +248,7 @@ class AudioRecorder(TextRecorder):
             [vowel_label for _, _, vowel_label in intervals],
             word_string,
         )
-        
+
         max_frames = spectrogram.shape[1]
         # Convert each vowel interval into mel-frame boundaries and average over that span.
         for vowel_index, (start_time, end_time, _) in enumerate(intervals):
@@ -315,6 +315,7 @@ class AudioRecorder(TextRecorder):
         report_file = Path(report_file).resolve()
         archive_dir = report_file.parent/(report_file.stem+'_data')
         groups, pending = [], []
+
         for path in sorted(Path(archive_dir).glob("*.npz")):
             with np.load(path, allow_pickle=False) as saved:
                 info = json.loads(str(saved["metadata"].item()))
@@ -325,6 +326,7 @@ class AudioRecorder(TextRecorder):
                     continue
                 arrays = {name: saved[name].copy() for name in saved.files if name != "metadata"}
             groups.append({"info": info, "arrays": arrays})
+
         return groups, pending
 
 
@@ -332,11 +334,14 @@ class AudioRecorder(TextRecorder):
         """Save matched initial/final representations and run metadata."""
         indices, inputs = test_info['indices'], test_info['inputs']
         targets, folds, split = test_info['targets'], test_info['folds'], test_info['split']
+
         # Combine initial and final extraction exclusions.
         skipped = {}
+
         for stage in ('final', 'initial'):
             for key, item in stages[stage]['skipped'].items():
                 skipped.setdefault(key, dict(item, stages=[]))['stages'].append(stage)
+
         # Record the run, model files and feature labels.
         info = {
             "schema": SCHEMA, "architecture": architecture,
@@ -351,10 +356,13 @@ class AudioRecorder(TextRecorder):
         }
         report_file = Path(report_file).resolve()
         archive_dir = report_file.parent / (report_file.stem + "_data")
+
         # Select words extracted at both training stages.
         common = {row["key"] for row in stages["initial"]["rows"]} & {row["key"] for row in stages["final"]["rows"]}
+
         # Store shared references and stage-specific representations.
         arrays = {"targets": targets, "folds": folds}
+
         for stage in ("final", "initial"):
             selected = [i for i, row in enumerate(stages[stage]["rows"]) if row["key"] in common]
             rows = [stages[stage]["rows"][i] for i in selected]
@@ -367,40 +375,53 @@ class AudioRecorder(TextRecorder):
             for name in EXTRACTED_REPRS:
                 arrays[f"{stage}__{name}"] = stages[stage]["arrays"][name][selected]
                 arrays[f"{stage}__timeline__{name}"] = stages[stage]["timelines"][name]
+
         info["skipped"] = list(skipped.values())
         info["timeline_points"] = ACOUS_STEPS
+
         # Build the archive name from the run identity.
         identity = {key: info[key] for key in ("architecture", "trial", "language", "property", "direction", "condition", "run")}
         archive = archive_dir / (hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20] + ".npz")
+
         # Write the compressed arrays and metadata to the run archive.
         archive_dir.mkdir(parents=True, exist_ok=True)
+
         with tempfile.NamedTemporaryFile(dir=archive_dir, suffix='.npz', delete=False) as temporary:
             temporary_path = Path(temporary.name)
+
         try:
             np.savez_compressed(temporary_path, metadata=np.array(json.dumps(info, ensure_ascii=False)), **arrays)
             os.replace(temporary_path, archive)
         finally:
             temporary_path.unlink(missing_ok=True)
+
         self.neural_repr_info = info
         self.neural_repr_file = archive
 
     def record_neural_regression(self, results) -> None:
         """Record individual-run vowel-interval and word-timeline scores."""
+
         # Clear the existing regression rows.
         for values in self.neural_regression_store.values():
             values.clear()
+
         neural_regression_store = self.neural_regression_store
+
         # Collect the model stages and shared acoustic baselines.
         runs = []
+
         for group in results['groups']:
             for stage in STAGES:
                 runs.append((group['info'], stage, group['scores'][stage], group['timeline_scores'][stage]))
+
         for raw in results['raw_runs']:
             language, property_name, direction = raw['setting']
             info = dict(language=language, property=property_name, direction=direction, run=raw['run'], architecture='shared_input', condition='shared_input')
             runs.append((info, 'shared', {'raw_input': raw['scores']}, raw['timeline_scores']))
+
         for info, stage, vowels, timelines in runs:
             run_info = {name: info.get(name, '') for name in ('language', 'property', 'direction', 'trial', 'run', 'architecture', 'condition')}
+
             # Record one row per vowel-interval classification task.
             for name, tasks in vowels.items():
                 for task, stats in tasks.items():
@@ -410,6 +431,7 @@ class AudioRecorder(TextRecorder):
                              source_position=source, target_position=target, feature=feature, score=stats['score'])
                     for column in neural_regression_store:
                         neural_regression_store[column].append(row.get(column, ''))
+
             # Record one row per timeline position and classification task.
             for structure, vectors in timelines.items():
                 for name, panel in vectors.items():
@@ -424,10 +446,13 @@ class AudioRecorder(TextRecorder):
 
     def record_neural_rsa(self, results) -> None:
         """Record individual-run neural-to-reference and neural-to-neural scores."""
+
         # Clear the existing RSA rows.
         for values in self.neural_rsa_store.values():
             values.clear()
+
         neural_rsa_store = self.neural_rsa_store
+
         for metric, groups in results['rsa_groups'].items():
             runs = [(group['info'], group['rsa'], None) for group in groups]
             runs.extend((pair['left_info'], pair['scores'], pair['right_info']) for pair in results['rsa_pairs'][metric])
@@ -455,6 +480,7 @@ class AudioRecorder(TextRecorder):
                                     else:
                                         for reference, stats in values.items():
                                             entries.append((family, position, name, '', reference, '', stats))
+
                     # Record the vowel positions, V2 status and individual-run score.
                     for family, position, name, other, reference, vowel, stats in entries:
                         status = ''

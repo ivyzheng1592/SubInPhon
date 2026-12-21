@@ -1039,6 +1039,7 @@ def save_neural_repr_scores(data_store, save_file):
     path = Path(save_file)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = None
+
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', newline='', encoding='utf-8', suffix='.csv', delete=False) as temporary:
             temporary_path = Path(temporary.name)
@@ -1065,6 +1066,7 @@ def _stage_tabs(contents, prefix):
     buttons = ''.join(f'<button type="button" role="tab" aria-selected="{str(stage == "initial").lower()}" aria-controls="{prefix}{stage}" data-stage="{stage}">{label}</button>'
                       for stage, label in STAGES.items())
     panels = ''.join(f'<div role="tabpanel" id="{prefix}{stage}" data-stage-panel="{stage}"{ " hidden" if stage != "initial" else ""}>{contents[stage]}</div>' for stage in STAGES)
+
     return (f'<div id="{prefix}tabs" class="stage-tabs"><div role="tablist" aria-label="Training stage">{buttons}</div>{panels}</div>'
             + '<script>(()=>{const root=document.getElementById(' + json.dumps(prefix + 'tabs') + """);
 root.querySelectorAll('[data-stage]').forEach(button=>button.addEventListener('click',()=>{
@@ -1095,6 +1097,7 @@ def _representation_trace(stats, label, color, dash, legend, metric):
 def _representation_figure(groups, raw_runs, tasks, title, div_id):
     figure = make_subplots(rows=1, cols=2, subplot_titles=["Backness", "Height"], horizontal_spacing=.1)
     metric = "balanced accuracy"
+
     for column, task in enumerate(tasks, 1):
         raw = _aggregate([(f"run {item['run']}", item['scores'][task]['score']) for item in raw_runs])
         figure.add_trace(_representation_trace([raw] * len(REGRESSION_REPRS), 'Raw acoustic input', '#707b88', 'dot', column == 1, metric), row=1, col=column)
@@ -1109,9 +1112,11 @@ def _representation_figure(groups, raw_runs, tasks, title, div_id):
                     trace = _representation_trace(stats, f"{condition} · {architecture.upper()} · {STAGES[stage]}", color, dash, column == 1, metric)
                     trace.opacity = opacity
                     figure.add_trace(trace, row=1, col=column)
+
     figure.update_yaxes(range=[0, 1.05], title_text="Balanced accuracy")
     figure.update_xaxes(tickangle=-45, tickfont=dict(size=10), categoryorder="array", categoryarray=list(REGRESSION_REPRS.values()))
     figure.update_layout(legend=dict(font=dict(size=10)))
+
     return _plot_html(figure, title, div_id, height=730, top=190, legend_offset=40)
 
 
@@ -1133,6 +1138,7 @@ def _curve_traces(items, task, x, label, color, dash, legend):
     lower = [item["mean"] - item["sd"] if item["sd"] is not None else None for item in stats]
     upper = [item["mean"] + item["sd"] if item["sd"] is not None else None for item in stats]
     common = dict(x=x, legendgroup=label, showlegend=False, mode="lines", connectgaps=False)
+
     return [
         go.Scatter(**common, y=lower, line=dict(width=0), hoverinfo="skip"),
         go.Scatter(**common, y=upper, line=dict(width=0), fill="tonexty",
@@ -1153,6 +1159,7 @@ def _timeline_plots(groups, raw_runs, prefix):
     structures = [structure for structure in ('VCV', 'VCVC', 'CVCV') if structure in present]
     structures += sorted(present - set(structures))
     plots = []
+
     for structure in structures:
         contents = {}
         for stage in STAGES:
@@ -1189,6 +1196,7 @@ def _timeline_plots(groups, raw_runs, prefix):
                 figure.update_yaxes(title_text='Balanced accuracy', title_font=dict(size=9), row=row, col=1)
             contents[stage] = _plot_html(figure, f"{structure} · word-timeline logistic regression · {STAGES[stage]}", f'{prefix}{stage}-{structure}', 1500, left=220)
         plots.append(_stage_tabs(contents, f'{prefix}{structure}-'))
+
     return ''.join(plots)
 
 
@@ -1245,6 +1253,7 @@ def _reference_stats(groups, stage, family, position, name, reference, vowel=Non
 
 def _reference_plots(groups, prefix):
     plots = []
+
     for family, position, title, references in _reference_specs():
         panels = [(p, ref) for p in ('V1', 'V2_faithful', 'V2_alternating') for ref in references] if family=='within_category' else [(position, ref) for ref in references]
         rows = (len(panels)+1)//2
@@ -1275,6 +1284,7 @@ def _reference_plots(groups, prefix):
         figure.update_xaxes(tickangle=-35, tickfont=dict(size=10), categoryorder='array', categoryarray=list(RSA_REPRS.values()))
         figure.update_layout(legend=dict(font=dict(size=10)))
         plots.append(_plot_html(figure, f'{title} RSA', f'{prefix}{family}-{position or "all"}', height=1800 if rows==3 else 1250 if rows==2 else 850, top=190, legend_offset=40))
+
     return plots
 
 
@@ -1291,6 +1301,7 @@ def _neural_plot(groups, pairs, prefix, stage):
     comparisons = [('t1', 't1'), ('t2', 't2'), ('t1', 't2')]
     titles = [f'{position} · {condition} · {left.upper()}–{right.upper()}' for position, condition in rows for left, right in comparisons]
     figure = make_subplots(rows=4, cols=3, subplot_titles=titles, horizontal_spacing=.19, vertical_spacing=.17)
+
     for row, (position, condition) in enumerate(rows, 1):
         for column, (left, right) in enumerate(comparisons, 1):
             means, hover = [], []
@@ -1307,7 +1318,9 @@ def _neural_plot(groups, pairs, prefix, stage):
             _rsa_heatmap(figure, means, hover, list(RSA_REPRS.values()), list(RSA_REPRS.values()), row, column)
             figure.update_xaxes(tickfont=dict(size=8), tickangle=-70, title_text=f'{right.upper()} representation', title_font=dict(size=9), row=row, col=column)
             figure.update_yaxes(tickfont=dict(size=8), title_text=f'{left.upper()} representation', title_font=dict(size=9), row=row, col=column)
+
     figure.update_traces(textfont=dict(size=8))
+
     return '<section>'+_rsa_figure_html(figure, f'Neural-to-neural RSA · {STAGES[stage]}', f'{prefix}{stage}-neural', 2700)+'</section>'
 
 
@@ -1335,6 +1348,7 @@ No pair is removed because its vowels share a word or phoneme category in cross-
     intro += '<details><summary>Joint-token inclusion and exclusions</summary><pre>'+html.escape('\n'.join(lines) or 'None')+'</pre></details>'
     plots = _reference_plots(groups, prefix)
     plots.append(_stage_tabs({stage: _neural_plot(groups, pairs, prefix, stage) for stage in STAGES}, f'{prefix}neural-'))
+
     return intro+''.join(plots)
 
 
@@ -1347,6 +1361,7 @@ def plot_neural_repr(results, report_file, pending):
     rsa_pairs = results['rsa_pairs']['euclidean']
     settings = sorted({neural_repr_setting(group["info"]) for group in groups})
     options, sections = [], []
+
     for index, setting in enumerate(settings):
         language, property_name, direction = setting
         label = f"{language} · property: {property_name or 'none'} · {direction}"
@@ -1381,6 +1396,7 @@ def plot_neural_repr(results, report_file, pending):
                         f'{table}'
                         '<details><summary>Excluded words</summary><pre>'
                         + html.escape("\n".join(excluded) or "None") + "</pre></details></article>")
+
     document = '''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Vowel classification and representational similarity</title>
 <style>body{font:15px system-ui;margin:28px;color:#202630;background:#f7f8fa}section{background:white;margin:24px 0}
@@ -1447,9 +1463,11 @@ Zero vectors are included. Inclusion and exclusion counts are reported.</p></det
 </script></html>'''
     if not groups:
         sections.append("<p>No complete results yet. Rerun interpretability mode to extract gold target acoustics, surface labels and generated acoustics from both final and epoch −1 models.</p>")
+
     if pending:
         notice = '<p>Gold target acoustics, target-surface labels or generated acoustics are missing for these cached runs. Rerun interpretability mode with the epoch −1 and final model files to include them. Rebuilding HTML alone cannot extract predictions.</p><pre>' + html.escape('\n'.join(pending)) + '</pre>'
         sections.insert(0, notice)
+
     # Insert the selector options, Plotly library and analysis sections.
     document = document.replace("__OPTIONS__", "".join(options)).replace("__PLOTLY__", get_plotlyjs()).replace("__SECTIONS__", "".join(sections))
     Path(report_file).parent.mkdir(parents=True, exist_ok=True)
@@ -1459,12 +1477,15 @@ Zero vectors are included. Inclusion and exclusion counts are reported.</p></det
 def rebuild_neural_repr_report(recorder, report_file) -> None:
     """Recalculate saved-vector analyses and write the shared CSVs and HTML."""
     report_file = Path(report_file).resolve()
+
     # Load archived vectors and calculate regression and RSA scores.
     groups, pending = recorder.load_neural_repr(report_file)
     results = analyze_neural_repr(groups)
+
     # Record separate column stores for regression and RSA.
     recorder.record_neural_regression(results)
     recorder.record_neural_rsa(results)
+
     # Replace the score tables and shared HTML report.
     save_neural_repr_scores(recorder.neural_regression_store, report_file.with_name(report_file.stem+'_regression.csv'))
     save_neural_repr_scores(recorder.neural_rsa_store, report_file.with_name(report_file.stem+'_rsa.csv'))
