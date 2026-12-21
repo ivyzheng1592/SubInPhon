@@ -176,9 +176,9 @@ class AudioDataset(Dataset):
     def split_dataset(self, data_split_ratio: List[float]) -> Any:
         return random_split(self, data_split_ratio)
 
-    # Build the custom collate function used by this dataset's dataloader.
-    def _get_collate_fn(self):
-        def collate_fn(
+    # Build the tensor assembly function for training or evaluation.
+    def _get_collate_fn(self, batch_size: int, eval_mode: bool = False):
+        def base_collate(
             batch: List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]]
         ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
             src_labels = [src_txt for src_txt, _, _, _ in batch]
@@ -191,15 +191,36 @@ class AudioDataset(Dataset):
             trg_audios = [trg_aud for _, _, _, trg_aud in batch]
             trg_audios = default_collate(trg_audios)
             return src_labels, src_audios, trg_labels, trg_audios
-        return collate_fn
+
+        def eval_collate(batch):
+            # Fill the batch and retain the number of original items.
+            n_items = len(batch)
+            batch = batch + [batch[-1]] * (batch_size - n_items)
+            return base_collate(batch), n_items
+
+        return eval_collate if eval_mode else base_collate
+
 
     def get_dataloader(self, dataset: Dataset, batch_size: int, shuffle: bool = True) -> DataLoader:
         data_loader = DataLoader(
             dataset=dataset,
             batch_size=batch_size,
             shuffle=shuffle,
-            collate_fn=self._get_collate_fn(),
-            drop_last=True  # drop incomplete batch
+            collate_fn=self._get_collate_fn(batch_size),
+            drop_last=True,
+        )
+        return data_loader
+
+
+    def get_eval_dataloader(self, dataset: Dataset, batch_size: int) -> DataLoader:
+        # Include all evaluation items in dataset order.
+        data_loader = DataLoader(
+            dataset=dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            collate_fn=self._get_collate_fn(batch_size,eval_mode=True),
+            drop_last=False,
+            generator=torch.Generator().manual_seed(hp.base_seed),
         )
         return data_loader
 

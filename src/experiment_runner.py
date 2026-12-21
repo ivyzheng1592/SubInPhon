@@ -120,11 +120,7 @@ def text(trial_num: str, runs: range, resume_model_file: Optional[str] = None) -
                 print(" - Training and evaluating model:")
                 rep = TextTrainer(seq2seq, recorder, resume_model_file=resume_model_file)
                 if hp.run_mode == "train and evaluate":
-                    rep.run(
-                        train_dataloader,
-                        test_dataloader,
-                        "test",
-                    )
+                    rep.run(train_dataloader, test_dataloader, "test")
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
                 elif hp.run_mode == "tuning":
@@ -205,11 +201,7 @@ def feature(trial_num: str, runs: range, resume_model_file: Optional[str] = None
                 print(" - Training and evaluating model:")
                 rep = TextTrainer(seq2seq, recorder, resume_model_file=resume_model_file)
                 if hp.run_mode == "train and evaluate":
-                    rep.run(
-                        train_dataloader,
-                        test_dataloader,
-                        "test",
-                    )
+                    rep.run(train_dataloader, test_dataloader, "test")
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
                 elif hp.run_mode == "tuning":
@@ -221,7 +213,7 @@ def feature(trial_num: str, runs: range, resume_model_file: Optional[str] = None
                     rep.evaluate_embedding()
 
 
-def audio(audio_model: str, trial_num: str, runs: range, resume_model_file: Optional[str] = None) -> None:
+def audio(trial_num: str, audio_model: str, runs: range, resume_model_file: Optional[str] = None) -> None:
     os.makedirs(os.path.join(
         "output",
         "_".join(part for part in [
@@ -324,25 +316,21 @@ def audio(audio_model: str, trial_num: str, runs: range, resume_model_file: Opti
                 print(" - Training and evaluating model:")
                 rep = AudioTrainer(seq2seq, recorder, resume_model_file=resume_model_file)
                 if hp.run_mode == "train and evaluate":
-                    rep.run(
-                        train_dataloader,
-                        test_dataloader,
-                        "test",
-                    )
+                    rep.run(train_dataloader, test_dataloader, "test")
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_audio_embedding(test_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acous_repr(test_dataloader, eval_epoch=hp.n_epochs - 1)
                 elif hp.run_mode == "tuning":
                     rep.run(train_dataloader, valid_dataloader, "valid")
                     rep.evaluate_attention(valid_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_audio_embedding(valid_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acous_repr(valid_dataloader, eval_epoch=hp.n_epochs - 1)
                 elif hp.run_mode == "inspection":
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_audio_embedding(test_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acous_repr(test_dataloader, eval_epoch=hp.n_epochs - 1)
                 else:
-                    rep.evaluate_representations(test_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_neural_repr(test_dataloader, eval_epoch=hp.n_epochs - 1)
 
 
 def run_experiment(
@@ -357,4 +345,4 @@ def run_experiment(
         feature(trial_num, runs, resume_model_file=resume_model_file)
     else:
         audio_model = modality.removeprefix("audio_")
-        audio(audio_model, trial_num, runs, resume_model_file=resume_model_file)
+        audio(trial_num, audio_model, runs, resume_model_file=resume_model_file)

@@ -2,7 +2,11 @@
 # A class that handles data recording of multiple runs in dictionaries
 # Dictionary data are saved to file using utils in AudioTrainer
 
+import hashlib
+import json
 import os
+from pathlib import Path
+import tempfile
 import re
 from typing import Any, List, Tuple
 import numpy as np
@@ -11,6 +15,9 @@ import torch
 import hyper_params as hp
 from ipa_transformation import txt_ipa_to_arpabet
 from text_recorder import TextRecorder
+from audio_interpretability import (
+    ACOUS_STEPS, EXTRACTED_REPRS, SCHEMA, STAGES,
+)
 
 
 class AudioRecorder(TextRecorder):
@@ -35,8 +42,8 @@ class AudioRecorder(TextRecorder):
             'pred_acc': []
         }
 
-        # Create the audio embedding store.
-        self.aud_embed_store = {
+        # Create the acoustic representation store.
+        self.acous_repr_store = {
             "spectrogram_type": [],
             "item_index": [],
             "word_ref": [],
@@ -44,38 +51,53 @@ class AudioRecorder(TextRecorder):
             "vowel_label": [],
         }
         for mel_idx in range(dataset.n_mels):
-            self.aud_embed_store[f"mel_{mel_idx}"] = []
-        self.aud_vowel_distance_store = {
+            self.acous_repr_store[f"mel_{mel_idx}"] = []
+        self.acous_vowel_distance_store = {
             "spectrogram_type": [],
             "item_index": [],
             "word_ref": [],
             "first_vowel": [],
             "second_vowel": [],
             "vowel_pair": [],
-            "euclidean": [],
-            "cosine": [],
+            "euclidean_distance": [],
+            "cosine_similarity": [],
         }
 
-        # Build the audio embedding result directory.
-        self.audio_embed_dir = os.path.join(
+        # Create the regression result store.
+        self.neural_regression_store = {
+            'language':[], 'property':[], 'direction':[], 'trial':[], 'run':[],
+            'architecture':[], 'condition':[], 'stage':[], 'analysis':[], 'representation':[],
+            'source_position':[], 'target_position':[], 'feature':[], 'word_structure':[], 'timestep':[], 'score':[],
+        }
+
+        # Create the RSA result store.
+        self.neural_rsa_store = {
+            'language':[], 'property':[], 'direction':[], 'trial':[], 'run':[],
+            'architecture':[], 'condition':[], 'stage':[], 'analysis':[], 'representation':[],
+            'comparison_architecture':[], 'comparison_trial':[], 'comparison_representation':[],
+            'distance':[], 'source_position':[], 'target_position':[], 'v2_status':[], 'reference':[], 'phoneme':[], 'score':[],
+        }
+
+        # Build the acoustic representation result directory.
+        self.acous_repr_dir = os.path.join(
             "output",
             "_".join(part for part in [trial_num, self.lang_name, self.property, modality] if part),
-            self.result_root + "_aud_embed_plots",
+            self.result_root + "_acous_repr_plots",
         )
-        os.makedirs(self.audio_embed_dir, exist_ok=True)
+        os.makedirs(self.acous_repr_dir, exist_ok=True)
 
-        # Build the audio embedding files and plots.
-        self.aud_embed_file = os.path.join(self.audio_embed_dir, self.run_root + "_aud_embed.csv")
-        self.aud_vowel_distance_file = os.path.join(self.audio_embed_dir, self.run_root + "_aud_vowel_distance.csv")
-        self.pred_embed_plot = os.path.join(self.audio_embed_dir, self.run_root + "_pred_embed.png")
-        self.pred_embed_plot_pc2 = os.path.join(
-            self.audio_embed_dir,
-            self.run_root + "_pred_embed_pc2_horizontal.png",
+        # Build the acoustic representation files and plots.
+        self.acous_repr_file = os.path.join(self.acous_repr_dir, self.run_root + "_acous_repr.csv")
+        self.acous_vowel_distance_file = os.path.join(self.acous_repr_dir, self.run_root + "_acous_vowel_distance.csv")
+        self.predicted_acous_repr_plot = os.path.join(self.acous_repr_dir, self.run_root + "_predicted_acous_repr.png")
+        self.predicted_acous_repr_pc2_plot = os.path.join(
+            self.acous_repr_dir,
+            self.run_root + "_predicted_acous_repr_pc2_horizontal.png",
         )
-        self.aud_embed_plot = os.path.join(self.audio_embed_dir, self.run_root + "_aud_embed.html")
-        self.aud_vowel_distance_plot = os.path.join(
-            self.audio_embed_dir,
-            self.run_root + "_aud_vowel_distance.html",
+        self.acous_repr_plot = os.path.join(self.acous_repr_dir, self.run_root + "_acous_repr.html")
+        self.acous_vowel_distance_plot = os.path.join(
+            self.acous_repr_dir,
+            self.run_root + "_acous_vowel_distance.html",
         )
 
     # a function that records accuracy rates into a dictionary
@@ -197,10 +219,10 @@ class AudioRecorder(TextRecorder):
             return [False, False]
         return vowel_labels
 
-    # Read TextGrid vowel intervals and add one row per vowel token to the audio embedding store.
-    def record_audio_embedding(
+    # Read TextGrid vowel intervals and add one row per vowel token to the acoustic representation store.
+    def record_acous_repr(
         self,
-        embedding_type: str,
+        spectrogram_type: str,
         spectrogram: torch.Tensor,
         textgrid_file: str,
         word_string: str,
@@ -212,13 +234,13 @@ class AudioRecorder(TextRecorder):
         # Use placeholder rows when the TextGrid does not provide exactly two vowels.
         if len(intervals) != 2:
             for vowel_index in range(2):
-                self.aud_embed_store["spectrogram_type"].append(embedding_type)
-                self.aud_embed_store["item_index"].append(item_index)
-                self.aud_embed_store["word_ref"].append(word_string)
-                self.aud_embed_store["vowel_index"].append(vowel_index)
-                self.aud_embed_store["vowel_label"].append(None)
+                self.acous_repr_store["spectrogram_type"].append(spectrogram_type)
+                self.acous_repr_store["item_index"].append(item_index)
+                self.acous_repr_store["word_ref"].append(word_string)
+                self.acous_repr_store["vowel_index"].append(vowel_index)
+                self.acous_repr_store["vowel_label"].append(None)
                 for mel_idx in range(self.dataset.n_mels):
-                    self.aud_embed_store[f"mel_{mel_idx}"].append(None)
+                    self.acous_repr_store[f"mel_{mel_idx}"].append(None)
             return
 
         # Check that the two vowel labels from the TextGrid match the intended vowel sequence in the word.
@@ -233,55 +255,219 @@ class AudioRecorder(TextRecorder):
             start_frame, end_frame = self.time_to_mel_frame(start_time, end_time, max_frames)
             vowel_slice = spectrogram[:, start_frame:end_frame]
             # This collapses the vowel's time frames into one fixed-length mel vector.
-            vowel_embed = vowel_slice.mean(dim=1).cpu().tolist()
+            vowel_repr = vowel_slice.mean(dim=1).cpu().tolist()
 
-            # Append the vowel metadata and mean mel values to the audio embedding store.
-            self.aud_embed_store["spectrogram_type"].append(embedding_type)
-            self.aud_embed_store["item_index"].append(item_index)
-            self.aud_embed_store["word_ref"].append(word_string)
-            self.aud_embed_store["vowel_index"].append(vowel_index)
-            self.aud_embed_store["vowel_label"].append(validated_vowel_labels[vowel_index])
-            for mel_idx, value in enumerate(vowel_embed):
-                self.aud_embed_store[f"mel_{mel_idx}"].append(value)
+            # Append the vowel metadata and mean mel values to the acoustic representation store.
+            self.acous_repr_store["spectrogram_type"].append(spectrogram_type)
+            self.acous_repr_store["item_index"].append(item_index)
+            self.acous_repr_store["word_ref"].append(word_string)
+            self.acous_repr_store["vowel_index"].append(vowel_index)
+            self.acous_repr_store["vowel_label"].append(validated_vowel_labels[vowel_index])
+            for mel_idx, value in enumerate(vowel_repr):
+                self.acous_repr_store[f"mel_{mel_idx}"].append(value)
 
-    # Calculate within-word vowel distances from the recorded audio embedding store.
-    def record_vowel_distance(self) -> None:
-        embed_df = pd.DataFrame(self.aud_embed_store)
+    # Calculate within-word vowel distances from the recorded acoustic representation store.
+    def record_acous_vowel_distance(self) -> None:
+        acous_repr_df = pd.DataFrame(self.acous_repr_store)
 
         # Remove any item that has a placeholder or mismatched vowel row so only complete source/target/pred triplets remain.
-        invalid_item_indices = embed_df.loc[embed_df["vowel_label"].isin([None, False]), "item_index"].unique()
-        embed_df = embed_df[~embed_df["item_index"].isin(invalid_item_indices)].copy()
+        invalid_item_indices = acous_repr_df.loc[acous_repr_df["vowel_label"].isin([None, False]), "item_index"].unique()
+        acous_repr_df = acous_repr_df[~acous_repr_df["item_index"].isin(invalid_item_indices)].copy()
         spectrogram_types = ["source", "target", "pred"]
-        feature_cols = [col for col in embed_df.columns if col.startswith("mel_")]
+        feature_cols = [col for col in acous_repr_df.columns if col.startswith("mel_")]
 
         # Go through all retained word items and record one distance row per spectrogram type.
-        for item_index in sorted(embed_df["item_index"].unique()):
+        for item_index in sorted(acous_repr_df["item_index"].unique()):
             for spectrogram_type in spectrogram_types:
-                word_df = embed_df[
-                    (embed_df["item_index"] == item_index)
-                    & (embed_df["spectrogram_type"] == spectrogram_type)
+                word_df = acous_repr_df[
+                    (acous_repr_df["item_index"] == item_index)
+                    & (acous_repr_df["spectrogram_type"] == spectrogram_type)
                 ].sort_values("vowel_index")
 
-                # Pull out the first and second vowel embeddings for this word-level pair.
+                # Pull out the first and second vowel representations for this word-level pair.
                 first_vowel = word_df.iloc[0]
                 second_vowel = word_df.iloc[1]
-                first_embed = first_vowel[feature_cols].astype(float).to_numpy()
-                second_embed = second_vowel[feature_cols].astype(float).to_numpy()
+                first_repr = first_vowel[feature_cols].astype(float).to_numpy()
+                second_repr = second_vowel[feature_cols].astype(float).to_numpy()
 
                 # Measure how similar the two vowels are in the mel-embedding space.
-                euclidean = np.linalg.norm(first_embed - second_embed)
-                cosine = np.dot(first_embed, second_embed) / (
-                    np.linalg.norm(first_embed) * np.linalg.norm(second_embed)
+                euclidean = np.linalg.norm(first_repr - second_repr)
+                cosine = np.dot(first_repr, second_repr) / (
+                    np.linalg.norm(first_repr) * np.linalg.norm(second_repr)
                 )
 
                 # Append the metadata and distance measures for this pair to the distance store.
-                self.aud_vowel_distance_store["spectrogram_type"].append(spectrogram_type)
-                self.aud_vowel_distance_store["item_index"].append(item_index)
-                self.aud_vowel_distance_store["word_ref"].append(first_vowel["word_ref"])
-                self.aud_vowel_distance_store["first_vowel"].append(first_vowel["vowel_label"])
-                self.aud_vowel_distance_store["second_vowel"].append(second_vowel["vowel_label"])
-                self.aud_vowel_distance_store["vowel_pair"].append(
+                self.acous_vowel_distance_store["spectrogram_type"].append(spectrogram_type)
+                self.acous_vowel_distance_store["item_index"].append(item_index)
+                self.acous_vowel_distance_store["word_ref"].append(first_vowel["word_ref"])
+                self.acous_vowel_distance_store["first_vowel"].append(first_vowel["vowel_label"])
+                self.acous_vowel_distance_store["second_vowel"].append(second_vowel["vowel_label"])
+                self.acous_vowel_distance_store["vowel_pair"].append(
                     f"{first_vowel['vowel_label']}_{second_vowel['vowel_label']}"
                 )
-                self.aud_vowel_distance_store["euclidean"].append(euclidean)
-                self.aud_vowel_distance_store["cosine"].append(cosine)
+                self.acous_vowel_distance_store["euclidean_distance"].append(euclidean)
+                self.acous_vowel_distance_store["cosine_similarity"].append(cosine)
+
+
+    @staticmethod
+    def load_neural_repr(report_file):
+        """Read compatible representation archives and list incomplete runs."""
+        report_file=Path(report_file).resolve()
+        archive_dir=report_file.parent/(report_file.stem+'_data')
+        groups, pending = [], []
+        for path in sorted(Path(archive_dir).glob("*.npz")):
+            with np.load(path, allow_pickle=False) as saved:
+                info = json.loads(str(saved["metadata"].item()))
+                if info.get("schema") != SCHEMA:
+                    continue
+                if any(f'{stage}__generated_output' not in saved.files for stage in STAGES) or 'target_acoustics' not in saved.files or any('surface_backness' not in row for row in info.get('rows',[])):
+                    pending.append(f"{info['architecture']} / {info['trial']} / {info['condition']} / run {info['run']}")
+                    continue
+                arrays = {name: saved[name].copy() for name in saved.files if name != "metadata"}
+            groups.append({"info": info, "arrays": arrays})
+        return groups,pending
+
+
+    def record_neural_repr(self, context, stages, model_files, eval_epoch, architecture, report_file):
+        """Save matched initial/final representations and run metadata."""
+        indices,inputs=context['indices'],context['inputs']
+        targets,folds,split=context['targets'],context['folds'],context['split']
+        # Combine initial and final extraction exclusions.
+        skipped={}
+        for stage in ('final','initial'):
+            for key,item in stages[stage]['skipped'].items():
+                skipped.setdefault(key,dict(item,stages=[]))['stages'].append(stage)
+        # Record the run, model files and feature labels.
+        info = {
+            "schema": SCHEMA, "architecture": architecture,
+            "trial": self.trial_num, "language": self.lang_name, "property": self.property,
+            "direction": self.directionality, "condition": self.condition, "run": self.run_num,
+            "epoch": eval_epoch, "seed": hp.base_seed, "inputs": inputs, "split": split,
+            "model_files": {stage:str(path) for stage,path in model_files.items()},
+            "model_file_hashes": {stage:hashlib.sha256(path.read_bytes()).hexdigest() for stage,path in model_files.items()},
+            "teacher_forcing": {"text": 0.0, "audio": 0.0}, "test_items": len(indices),
+            "generated_acoustics": "postnet output averaged over reference target vowel intervals",
+            "gold_acoustics": "target spectrogram averaged over reference target vowel intervals",
+        }
+        report_file = Path(report_file).resolve()
+        archive_dir = report_file.parent / (report_file.stem + "_data")
+        # Select words extracted at both training stages.
+        common = {row["key"] for row in stages["initial"]["rows"]} & {row["key"] for row in stages["final"]["rows"]}
+        # Store shared references and stage-specific representations.
+        arrays = {"targets": targets, "folds": folds}
+        for stage in ("final", "initial"):
+            selected = [i for i, row in enumerate(stages[stage]["rows"]) if row["key"] in common]
+            rows = [stages[stage]["rows"][i] for i in selected]
+            if stage == "final":
+                info["rows"] = rows
+                arrays["raw_input"] = stages[stage]["arrays"]["raw_input"][selected]
+                arrays["target_acoustics"] = stages[stage]["arrays"]["target_acoustics"][selected]
+                arrays["raw_timeline"] = stages[stage]["timelines"]["raw_input"]
+            arrays[f"{stage}__generated_output"] = stages[stage]["arrays"]["generated_output"][selected]
+            for name in EXTRACTED_REPRS:
+                arrays[f"{stage}__{name}"] = stages[stage]["arrays"][name][selected]
+                arrays[f"{stage}__timeline__{name}"] = stages[stage]["timelines"][name]
+        info["skipped"] = list(skipped.values())
+        info["timeline_points"] = ACOUS_STEPS
+        # Build the archive name from the run identity.
+        identity = {key: info[key] for key in ("architecture", "trial", "language", "property", "direction", "condition", "run")}
+        archive = archive_dir / (hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20] + ".npz")
+        # Write the compressed arrays and metadata to the run archive.
+        archive_dir.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=archive_dir,suffix='.npz',delete=False) as temporary:
+            temporary_path=Path(temporary.name)
+        try:
+            np.savez_compressed(temporary_path,metadata=np.array(json.dumps(info,ensure_ascii=False)),**arrays)
+            os.replace(temporary_path,archive)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+        self.neural_repr_info=info
+        self.neural_repr_file=archive
+
+    def record_neural_regression(self, results) -> None:
+        """Record individual-run vowel-interval and word-timeline scores."""
+        # Clear the existing regression rows.
+        for values in self.neural_regression_store.values():
+            values.clear()
+        neural_regression_store = self.neural_regression_store
+        # Collect the model stages and shared acoustic baselines.
+        runs=[]
+        for group in results['groups']:
+            for stage in STAGES:
+                runs.append((group['info'],stage,group['scores'][stage],group['timeline_scores'][stage]))
+        for raw in results['raw_runs']:
+            language,property_name,direction=raw['setting']
+            info=dict(language=language,property=property_name,direction=direction,run=raw['run'],architecture='shared_input',condition='shared_input')
+            runs.append((info,'shared',{'raw_input':raw['scores']},raw['timeline_scores']))
+        for info,stage,vowels,timelines in runs:
+            context={name:info.get(name,'') for name in ('language','property','direction','trial','run','architecture','condition')}
+            # Record one row per vowel-interval classification task.
+            for name,tasks in vowels.items():
+                for task,stats in tasks.items():
+                    source,target_feature=task.split('_to_')
+                    target,feature=target_feature.split('_',1)
+                    row=dict(context,stage=stage,analysis='vowel_interval_regression',representation=name,
+                             source_position=source,target_position=target,feature=feature,score=stats['score'])
+                    for column in neural_regression_store:
+                        neural_regression_store[column].append(row.get(column,''))
+            # Record one row per timeline position and classification task.
+            for structure,vectors in timelines.items():
+                for name,panel in vectors.items():
+                    for task,sequence in panel['tasks'].items():
+                        target,feature=task.split('_',1)
+                        steps=(100*(np.arange(len(sequence))+.5)/len(sequence)).tolist() if name.startswith('decoder') else np.linspace(0,100,len(sequence)).tolist()
+                        for timestep,stats in zip(steps,sequence):
+                            row=dict(context,stage=stage,analysis='word_timeline_regression',representation=name,
+                                     target_position=target,feature=feature,word_structure=structure,timestep=float(timestep),score=stats['score'])
+                            for column in neural_regression_store:
+                                neural_regression_store[column].append(row.get(column,''))
+
+    def record_neural_rsa(self, results) -> None:
+        """Record individual-run neural-to-reference and neural-to-neural scores."""
+        # Clear the existing RSA rows.
+        for values in self.neural_rsa_store.values():
+            values.clear()
+        neural_rsa_store = self.neural_rsa_store
+        for metric,groups in results['rsa_groups'].items():
+            runs=[(group['info'],group['rsa'],None) for group in groups]
+            runs.extend((pair['left_info'],pair['scores'],pair['right_info']) for pair in results['rsa_pairs'][metric])
+            for info,scores,peer in runs:
+                context={name:info.get(name,'') for name in ('language','property','direction','trial','run','architecture','condition')}
+                for stage,stage_scores in scores.items():
+                    # Collect the reference comparisons and representation pairs.
+                    entries=[]
+                    if peer is not None:
+                        for position,firsts in stage_scores.items():
+                            for first,seconds in firsts.items():
+                                for second,stats in seconds.items():
+                                    entries.append(('neural_to_neural',position,first,second,'','',stats))
+                    else:
+                        for family in ('within_position','cross_position','within_category','within_category_average','across_category','neural'):
+                            for position,names in stage_scores[family].items():
+                                for name,values in names.items():
+                                    if family=='neural':
+                                        for other,stats in values.items():
+                                            entries.append(('neural_to_neural',position,name,other,'','',stats))
+                                    elif family=='within_category':
+                                        for vowel,references in values.items():
+                                            for reference,stats in references.items():
+                                                entries.append((family,position,name,'',reference,vowel,stats))
+                                    else:
+                                        for reference,stats in values.items():
+                                            entries.append((family,position,name,'',reference,'',stats))
+                    # Record the vowel positions, V2 status and individual-run score.
+                    for family,position,name,other,reference,vowel,stats in entries:
+                        status=''
+                        if family=='within_position':source,target=position.split('_to_')
+                        elif family=='cross_position':source,target,status='V1','V2',position
+                        else:
+                            source=target=position.split('_')[0]
+                            if position.startswith('V2_'):status=position.split('_',1)[1]
+                        row=dict(context,stage=stage,analysis=family,representation=name,comparison_representation=other,
+                                 distance=metric,source_position=source,target_position=target,v2_status=status,
+                                 reference=reference,phoneme=vowel,score=stats['rho'])
+                        if other:
+                            right=peer if peer is not None else info
+                            row.update(comparison_architecture=right['architecture'],comparison_trial=right['trial'])
+                        for column in neural_rsa_store:
+                            neural_rsa_store[column].append(row.get(column,''))

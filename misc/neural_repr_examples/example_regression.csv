@@ -1,0 +1,17 @@
+language,property,direction,trial,run,architecture,condition,stage,analysis,representation,source_position,target_position,feature,word_structure,timestep,score
+example_language,backness,l2r,,0,shared_input,shared_input,shared,vowel_interval_regression,raw_input,V1,V1,backness,,,0.710589
+example_language,backness,l2r,,0,shared_input,shared_input,shared,vowel_interval_regression,raw_input,V1,V1,height,,,0.580685
+example_language,backness,l2r,,0,shared_input,shared_input,shared,vowel_interval_regression,raw_input,V1,V2,backness,,,0.720627
+example_language,backness,l2r,,0,shared_input,shared_input,shared,vowel_interval_regression,raw_input,V2,V1,backness,,,0.482441
+example_language,backness,l2r,,0,shared_input,shared_input,shared,word_timeline_regression,raw_input,,V1,backness,VCV,0.0,0.657428
+example_language,backness,l2r,,0,shared_input,shared_input,shared,word_timeline_regression,raw_input,,V1,backness,VCVC,0.0,0.946766
+example_language,backness,l2r,,0,shared_input,shared_input,shared,word_timeline_regression,raw_input,,V1,backness,CVCV,0.0,0.8954
+example_language,backness,l2r,example_t1,0,t1,disharmony,initial,vowel_interval_regression,encoder_l2,V1,V1,backness,,,0.454688
+example_language,backness,l2r,example_t1,0,t1,disharmony,initial,vowel_interval_regression,decoder_context,V1,V1,backness,,,0.956593
+example_language,backness,l2r,example_t1,0,t1,disharmony,initial,vowel_interval_regression,decoder_l1,V1,V1,backness,,,0.491647
+example_language,backness,l2r,example_t1,0,t1,disharmony,initial,vowel_interval_regression,synthesizer_input,V1,V1,backness,,,0.870998
+example_language,backness,l2r,example_t1,0,t1,disharmony,initial,vowel_interval_regression,synthesizer_l2,V1,V1,backness,,,0.747729
+example_language,backness,l2r,example_t1,0,t1,disharmony,initial,vowel_interval_regression,synthesizer_l2,V2,V2,height,,,
+example_language,backness,l2r,example_t1,0,t1,disharmony,final,vowel_interval_regression,encoder_l2,V1,V1,backness,,,0.460599
+example_language,backness,l2r,example_t1,0,t1,harmony,initial,vowel_interval_regression,encoder_l2,V1,V1,backness,,,0.52331
+example_language,backness,l2r,example_t2,0,t2,disharmony,initial,vowel_interval_regression,encoder_l2,V1,V1,backness,,,0.936976

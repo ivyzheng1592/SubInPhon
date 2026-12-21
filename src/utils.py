@@ -1,8 +1,12 @@
+import csv
+import html
+import json
 import os
+from pathlib import Path
+import tempfile
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from matplotlib import font_manager
-font_manager.fontManager.addfont("/usr/share/fonts/truetype/doulos/DoulosSIL-Regular.ttf")
 
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -13,8 +17,18 @@ from adjustText import adjust_text
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+from plotly.offline import get_plotlyjs
 from sklearn.decomposition import PCA
 import torch
+
+
+from audio_interpretability import (
+    ACOUS_STEPS, CONDITION_COLORS, REGRESSION_REPRS,
+    RSA_REFERENCES, RSA_REPRS, STAGES, analyze_neural_repr, neural_repr_setting,
+)
+
+
+font_manager.fontManager.addfont("/usr/share/fonts/truetype/doulos/DoulosSIL-Regular.ttf")
 
 
 EMBED_NEW_IDX = [
@@ -638,12 +652,12 @@ def plot_embed_updated(
 
 
 # Plot one static 3D audio vowel embedding snapshot for predicted spectrograms.
-def plot_aud_embed(
-    aud_embed_store: Mapping[str, Sequence[Any]],
-    embed_plot: str,
-    embed_plot_pc2: Optional[str] = None,
+def plot_acous_repr(
+    acous_repr_store: Mapping[str, Sequence[Any]],
+    acous_repr_plot: str,
+    acous_repr_pc2_plot: Optional[str] = None,
 ) -> int:
-    combined_df = pd.DataFrame(aud_embed_store)
+    combined_df = pd.DataFrame(acous_repr_store)
 
     # Remove any item that has a placeholder or mismatched vowel row so only complete source/target/pred triplets remain.
     invalid_item_indices = combined_df.loc[combined_df["vowel_label"].isin([None, False]), "item_index"].unique()
@@ -707,21 +721,21 @@ def plot_aud_embed(
         columnspacing=0.5,
     )
 
-    plt.savefig(embed_plot, dpi=300)
-    if embed_plot_pc2 is not None:
+    plt.savefig(acous_repr_plot, dpi=300)
+    if acous_repr_pc2_plot is not None:
         # View from the pc1 side so pc2 reads horizontally in the second static plot.
         ax.view_init(elev=30, azim=0)
-        plt.savefig(embed_plot_pc2, dpi=300)
+        plt.savefig(acous_repr_pc2_plot, dpi=300)
     plt.close()
     return int(pred_df["item_index"].nunique())
 
 
-# Plot interactive audio vowel embeddings for source, target, and predicted spectrograms.
-def plot_aud_embed_updated(
-    aud_embed_store: Mapping[str, Sequence[Any]],
-    embed_plot: str,
+# Plot interactive acoustic vowel representations for source, target and predicted spectrograms.
+def plot_acous_repr_updated(
+    acous_repr_store: Mapping[str, Sequence[Any]],
+    acous_repr_plot: str,
 ) -> int:
-    combined_df = pd.DataFrame(aud_embed_store)
+    combined_df = pd.DataFrame(acous_repr_store)
     spectrogram_types = ["source", "target", "pred"]
 
     # Remove any item that has a placeholder or mismatched vowel row so only complete source/target/pred triplets remain.
@@ -823,20 +837,20 @@ def plot_aud_embed_updated(
             },
         ],
     )
-    fig.write_html(embed_plot)
+    fig.write_html(acous_repr_plot)
     return int(combined_df["item_index"].nunique())
 
 
 # Plot within-word distance and similarity between first and second vowel embeddings.
-def plot_aud_vowel_distance(
-    vowel_distance_store: Mapping[str, Sequence[Any]],
-    embed_plot: str,
+def plot_acous_vowel_distance(
+    acous_vowel_distance_store: Mapping[str, Sequence[Any]],
+    acous_repr_plot: str,
 ) -> int:
     spectrogram_types = ["source", "target", "pred"]
     spectrogram_dtype = pd.CategoricalDtype(categories=spectrogram_types, ordered=True)
 
     # Convert the recorded vowel-distance store into a dataframe for plotting.
-    pair_df = pd.DataFrame(vowel_distance_store)
+    pair_df = pd.DataFrame(acous_vowel_distance_store)
     if len(pair_df) == 0:
         return 0
 
@@ -869,12 +883,12 @@ def plot_aud_vowel_distance(
     )
 
     # Add the overall relation across all words for each spectrogram type.
-    mean_pair_df = pair_df.groupby("spectrogram_type", observed=True)[["euclidean", "cosine"]].mean()
+    mean_pair_df = pair_df.groupby("spectrogram_type", observed=True)[["euclidean_distance", "cosine_similarity"]].mean()
     mean_pair_df = mean_pair_df.reindex(spectrogram_types).reset_index()
     fig.add_trace(
         go.Scatter(
             x=mean_pair_df["spectrogram_type"],
-            y=mean_pair_df["euclidean"],
+            y=mean_pair_df["euclidean_distance"],
             mode="lines+markers",
             name="overall mean",
             legendgroup="overall mean",
@@ -889,7 +903,7 @@ def plot_aud_vowel_distance(
     fig.add_trace(
         go.Scatter(
             x=mean_pair_df["spectrogram_type"],
-            y=mean_pair_df["cosine"],
+            y=mean_pair_df["cosine_similarity"],
             mode="lines+markers",
             name="overall mean",
             legendgroup="overall mean",
@@ -907,13 +921,13 @@ def plot_aud_vowel_distance(
         plot_df = pair_df[pair_df["combined_vowel_pair"] == combined_vowel_pair].sort_values(
             ["spectrogram_type", "word_ref"]
         )
-        combined_vowel_pair_mean_df = plot_df.groupby("spectrogram_type", observed=True)[["euclidean", "cosine"]].mean()
+        combined_vowel_pair_mean_df = plot_df.groupby("spectrogram_type", observed=True)[["euclidean_distance", "cosine_similarity"]].mean()
         combined_vowel_pair_mean_df = combined_vowel_pair_mean_df.reindex(spectrogram_types).reset_index()
 
         fig.add_trace(
             go.Scatter(
                 x=plot_df["spectrogram_type"],
-                y=plot_df["euclidean"],
+                y=plot_df["euclidean_distance"],
                 mode="markers",
                 name=combined_vowel_pair,
                 legendgroup=combined_vowel_pair,
@@ -936,7 +950,7 @@ def plot_aud_vowel_distance(
         fig.add_trace(
             go.Scatter(
                 x=plot_df["spectrogram_type"],
-                y=plot_df["cosine"],
+                y=plot_df["cosine_similarity"],
                 mode="markers",
                 name=combined_vowel_pair,
                 legendgroup=combined_vowel_pair,
@@ -959,7 +973,7 @@ def plot_aud_vowel_distance(
         fig.add_trace(
             go.Scatter(
                 x=combined_vowel_pair_mean_df["spectrogram_type"],
-                y=combined_vowel_pair_mean_df["euclidean"],
+                y=combined_vowel_pair_mean_df["euclidean_distance"],
                 mode="lines+markers",
                 name=f"{combined_vowel_pair} mean",
                 legendgroup=combined_vowel_pair,
@@ -978,7 +992,7 @@ def plot_aud_vowel_distance(
         fig.add_trace(
             go.Scatter(
                 x=combined_vowel_pair_mean_df["spectrogram_type"],
-                y=combined_vowel_pair_mean_df["cosine"],
+                y=combined_vowel_pair_mean_df["cosine_similarity"],
                 mode="lines+markers",
                 name=f"{combined_vowel_pair} mean",
                 legendgroup=combined_vowel_pair,
@@ -1015,5 +1029,448 @@ def plot_aud_vowel_distance(
         col=2,
     )
     fig.update_yaxes(title_text="similarity", row=1, col=2)
-    fig.write_html(embed_plot)
+    fig.write_html(acous_repr_plot)
     return int(pair_df["item_index"].nunique())
+
+
+# Neural representation tables and plots
+
+def save_neural_repr_scores(data_store,save_file):
+    path=Path(save_file)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    temporary_path=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent,mode='w',newline='',encoding='utf-8',suffix='.csv',delete=False) as temporary:
+            temporary_path=Path(temporary.name)
+            writer=csv.writer(temporary)
+            writer.writerow(data_store.keys())
+            writer.writerows(zip(*data_store.values()))
+        os.replace(temporary_path,path)
+    finally:
+        if temporary_path is not None:temporary_path.unlink(missing_ok=True)
+
+
+def _aggregate(items):
+    valid = [(label, score) for label, score in items if score is not None]
+    values = [score for _, score in valid]
+    return {
+        "mean": float(np.mean(values)) if values else None,
+        "sd": float(np.std(values, ddof=1)) if len(values) > 1 else None,
+        "runs": len(values), "total": len(items),
+        "details": "; ".join(f"{label}: {score:.3f}" for label, score in valid),
+    }
+
+
+def _stage_tabs(contents, prefix):
+    buttons = ''.join(f'<button type="button" role="tab" aria-selected="{str(stage == "initial").lower()}" aria-controls="{prefix}{stage}" data-stage="{stage}">{label}</button>'
+                      for stage, label in STAGES.items())
+    panels = ''.join(f'<div role="tabpanel" id="{prefix}{stage}" data-stage-panel="{stage}"{ " hidden" if stage != "initial" else ""}>{contents[stage]}</div>' for stage in STAGES)
+    return (f'<div id="{prefix}tabs" class="stage-tabs"><div role="tablist" aria-label="Training stage">{buttons}</div>{panels}</div>'
+            + '<script>(()=>{const root=document.getElementById(' + json.dumps(prefix + 'tabs') + """);
+root.querySelectorAll('[data-stage]').forEach(button=>button.addEventListener('click',()=>{
+ root.querySelectorAll('[data-stage]').forEach(tab=>tab.setAttribute('aria-selected',String(tab===button)));
+ root.querySelectorAll('[data-stage-panel]').forEach(panel=>{panel.hidden=panel.dataset.stagePanel!==button.dataset.stage});
+ window.dispatchEvent(new Event('resize'));
+}));})();</script>""")
+
+
+def _plot_html(figure, title, div_id, height=670, left=65, right=40, top=145, legend_offset=55):
+    figure.update_layout(title=dict(text=title, x=.5, xanchor="center", y=.985, yanchor="top"),
+                         height=height, template="plotly_white", margin=dict(t=top, b=150, l=left, r=right),
+                         legend=dict(orientation="h", x=.5, xanchor="center", y=1 + legend_offset / (height - top - 150), yanchor="bottom"))
+    return '<section>' + figure.to_html(full_html=False, include_plotlyjs=False, div_id=div_id,
+                                       config={"responsive": True, "displaylogo": False}) + '</section>'
+
+
+def _representation_trace(stats, label, color, dash, legend, metric):
+    return go.Scatter(x=list(REGRESSION_REPRS.values()), y=[item['mean'] for item in stats],
+                      mode="lines+markers", name=label, legendgroup=label, showlegend=legend,
+                      line=dict(color=color, dash=dash), connectgaps=False,
+                      error_y=dict(type="data", array=[item['sd'] for item in stats], visible=True),
+                      customdata=[[item['runs'], item['total'], html.escape(item['details'])] for item in stats],
+                      hovertemplate=("%{x}<br>Mean " + metric + ": %{y:.3f}<br>Scored runs: %{customdata[0]} / %{customdata[1]}"
+                                     "<br>%{customdata[2]}<extra>%{fullData.name}</extra>"))
+
+
+def _representation_figure(groups, raw_runs, tasks, title, div_id):
+    figure = make_subplots(rows=1, cols=2, subplot_titles=["Backness", "Height"], horizontal_spacing=.1)
+    metric = "balanced accuracy"
+    for column, task in enumerate(tasks, 1):
+        raw = _aggregate([(f"run {item['run']}", item['scores'][task]['score']) for item in raw_runs])
+        figure.add_trace(_representation_trace([raw] * len(REGRESSION_REPRS), 'Raw acoustic input', '#707b88', 'dot', column == 1, metric), row=1, col=column)
+        for stage, opacity in (("initial", .35), ("final", 1.0)):
+            for architecture, dash in (("t1", "solid"), ("t2", "dash")):
+                for condition, color in CONDITION_COLORS.items():
+                    matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+                    if not matched:
+                        continue
+                    stats = [_aggregate([(f"{group['info']['trial']} / run {group['info']['run']}",
+                              group['scores'][stage][name][task]['score']) for group in matched]) for name in REGRESSION_REPRS]
+                    trace = _representation_trace(stats, f"{condition} · {architecture.upper()} · {STAGES[stage]}", color, dash, column == 1, metric)
+                    trace.opacity = opacity
+                    figure.add_trace(trace, row=1, col=column)
+    figure.update_yaxes(range=[0, 1.05], title_text="Balanced accuracy")
+    figure.update_xaxes(tickangle=-45, tickfont=dict(size=10), categoryorder="array", categoryarray=list(REGRESSION_REPRS.values()))
+    figure.update_layout(legend=dict(font=dict(size=10)))
+    return _plot_html(figure, title, div_id, height=730, top=190, legend_offset=40)
+
+
+def _setting_plots(groups, raw_runs, prefix):
+    return ''.join(_representation_figure(
+        groups, raw_runs, [f"{source}_to_{target}_{feature}" for feature in ('backness', 'height')],
+        f"{source} vowel interval → underlying {target}", f"{prefix}{source}-{target}")
+        for source in ('V1', 'V2') for target in ('V1', 'V2'))
+
+
+def _rgba(color, alpha):
+    return f"rgba({int(color[1:3], 16)},{int(color[3:5], 16)},{int(color[5:7], 16)},{alpha})"
+
+
+def _curve_traces(items, task, x, label, color, dash, legend):
+    stats = [_aggregate([(run, panel["tasks"][task][step]["score"] if panel else None)
+                         for run, panel in items]) for step in range(len(x))]
+    means = [item["mean"] for item in stats]
+    lower = [item["mean"] - item["sd"] if item["sd"] is not None else None for item in stats]
+    upper = [item["mean"] + item["sd"] if item["sd"] is not None else None for item in stats]
+    common = dict(x=x, legendgroup=label, showlegend=False, mode="lines", connectgaps=False)
+    return [
+        go.Scatter(**common, y=lower, line=dict(width=0), hoverinfo="skip"),
+        go.Scatter(**common, y=upper, line=dict(width=0), fill="tonexty",
+                   fillcolor=_rgba(color, .12), hoverinfo="skip"),
+        go.Scatter(x=x, y=means, mode="lines", name=label, legendgroup=label, showlegend=legend,
+                   line=dict(color=color, dash=dash, width=2), connectgaps=False,
+                   customdata=[[item["runs"], item["total"], item["sd"], html.escape(item["details"]),
+                                "; ".join(f"{run}: {panel['tasks'][task][step]['evaluated']}/{panel['tasks'][task][step]['available']} words"
+                                          for run, panel in items if panel)] for step, item in enumerate(stats)],
+                   hovertemplate=("Position: %{x}<br>Mean balanced accuracy: %{y:.3f}<br>SD: %{customdata[2]}"
+                                  "<br>Scored runs: %{customdata[0]} / %{customdata[1]}<br>%{customdata[3]}"
+                                  "<br>%{customdata[4]}<extra>%{fullData.name}</extra>")),
+    ]
+
+
+def _timeline_plots(groups, raw_runs, prefix):
+    present = {word['structure'] for group in groups for word in group['info']['inputs']}
+    structures = [structure for structure in ('VCV', 'VCVC', 'CVCV') if structure in present]
+    structures += sorted(present - set(structures))
+    plots = []
+    for structure in structures:
+        contents = {}
+        for stage in STAGES:
+            figure = make_subplots(rows=len(REGRESSION_REPRS), cols=6, vertical_spacing=.035, horizontal_spacing=.04,
+                                   column_titles=[f"{feature} · {name}" for feature in ('Backness', 'Height') for name in ('Raw input', 'V1', 'V2')],
+                                   row_titles=list(REGRESSION_REPRS.values()))
+            for annotation in figure.layout.annotations:
+                if annotation.text in REGRESSION_REPRS.values():
+                    annotation.update(textangle=0, x=-.02, xanchor='right', font=dict(size=10))
+            for row, name in enumerate(REGRESSION_REPRS, 1):
+                for feature_index, feature in enumerate(('backness', 'height')):
+                    base = feature_index * 3
+                    items = [(f"run {item['run']}", item['timeline_scores'].get(structure, {}).get('raw_input')) for item in raw_runs]
+                    for vowel, dash in (('V1', 'solid'), ('V2', 'dash')):
+                        for trace in _curve_traces(items, f"{vowel}_{feature}", np.linspace(0, 100, ACOUS_STEPS).tolist(),
+                                                   f"Raw input · {vowel}", '#707b88', dash, row == 1 and feature_index == 0):
+                            figure.add_trace(trace, row=row, col=base + 1)
+                    x = (100 * (np.arange(len(structure)) + .5) / len(structure)).tolist() if name.startswith('decoder') else np.linspace(0, 100, ACOUS_STEPS).tolist()
+                    for column, vowel in ((base + 2, 'V1'), (base + 3, 'V2')):
+                        for architecture, dash in (('t1', 'solid'), ('t2', 'dash')):
+                            for condition, color in CONDITION_COLORS.items():
+                                matched = [group for group in groups if group['info']['architecture'] == architecture and group['info']['condition'] == condition]
+                                if not matched:
+                                    continue
+                                items = [(f"{group['info']['trial']} / run {group['info']['run']}", group['timeline_scores'][stage].get(structure, {}).get(name)) for group in matched]
+                                for trace in _curve_traces(items, f"{vowel}_{feature}", x, f"{condition} · {architecture.upper()}", color, dash, row == 1 and column == 2):
+                                    figure.add_trace(trace, row=row, col=column)
+            boundaries = np.linspace(0, 100, len(structure) + 1).tolist()
+            figure.update_xaxes(range=[0, 100], tickvals=boundaries, ticktext=[f'{value:.0f}' for value in boundaries],
+                                showgrid=True, gridcolor='#d0d0d0', gridwidth=1, tickfont=dict(size=8),
+                                title_text='Word progress (%)', title_font=dict(size=9))
+            figure.update_yaxes(range=[0, 1.05], tickvals=[0, .5, 1], tickfont=dict(size=8))
+            for row in range(1, len(REGRESSION_REPRS)+1):
+                figure.update_yaxes(title_text='Balanced accuracy', title_font=dict(size=9), row=row, col=1)
+            contents[stage] = _plot_html(figure, f"{structure} · word-timeline logistic regression · {STAGES[stage]}", f'{prefix}{stage}-{structure}', 1500, left=220)
+        plots.append(_stage_tabs(contents, f'{prefix}{structure}-'))
+    return ''.join(plots)
+
+
+def _rsa_average(items):
+    stats = _aggregate([(label, item["rho"]) for label, item in items])
+    return stats["mean"], [stats["runs"], stats["total"], stats["sd"],
+                           "; ".join(f"{label}: {item['stimuli']} tokens, {item['pairs']} pairs" for label, item in items)]
+
+
+def _rsa_heatmap(figure, means, hover, x, y, row=1, column=1):
+    figure.add_trace(go.Heatmap(z=means, x=x, y=y, coloraxis="coloraxis", customdata=hover, hoverongaps=False, texttemplate="%{z:.2f}", textfont=dict(size=10),
+                               hovertemplate=("%{y}<br>%{x}<br>Mean rho: %{z:.3f}<br>Estimable runs: %{customdata[0]} / %{customdata[1]}"
+                                              "<br>SD: %{customdata[2]}<br>%{customdata[3]}<extra></extra>")), row=row, col=column)
+    figure.update_yaxes(autorange="reversed", tickfont=dict(size=10), row=row, col=column)
+    figure.update_xaxes(tickangle=-35, tickfont=dict(size=10), row=row, col=column)
+
+
+def _rsa_figure_html(figure, title, div_id, height):
+    figure.update_layout(title=dict(text=title, x=.5, xanchor="center", y=.985, yanchor="top"), height=height,
+                         margin=dict(t=130, b=150, l=260, r=110), template="plotly_white",
+                         coloraxis=dict(cmin=-1, cmax=1, colorscale="RdBu", reversescale=True, colorbar=dict(title="Spearman rho")))
+    return figure.to_html(full_html=False, include_plotlyjs=False, div_id=div_id, config={"responsive": True, "displaylogo": False})
+
+
+def _reference_specs():
+    within = ('underlying_backness','underlying_height','input_acoustics','target_acoustics')
+    acoustic = ('input_acoustics','target_acoustics')
+    features = ('underlying_backness','underlying_height')
+    return [('within_position',source+'_to_'+target,f'{source} vowel interval → {target} reference',within) for source in ('V1','V2') for target in ('V1','V2')]+[
+        ('cross_position',status,f'Across position · V1–{status} V2',features) for status in ('faithful','alternating')]+[
+        ('within_category',None,'Within phoneme category',acoustic)]+[
+        ('across_category',p,f'Across phoneme categories · {p}',features) for p in ('V1','V2')]
+
+
+def _reference_score(group,stage,family,position,name,reference,vowel=None):
+    scores = group['rsa'][stage]
+    if family=='within_category':
+        if vowel is None:return scores['within_category_average'][position][name][reference]
+        return scores[family][position][name].get(vowel,{}).get(reference,{'rho':None,'stimuli':0,'pairs':0,'words':0})
+    return scores[family][position][name][reference]
+
+
+def _reference_stats(groups,stage,family,position,name,reference,vowel=None):
+    items = [(f"{g['info']['trial']} / run {g['info']['run']}",_reference_score(g,stage,family,position,name,reference,vowel)) for g in groups]
+    stats = _aggregate([(label,item['rho']) for label,item in items])
+    details = []
+    for label,item in items:
+        text = f"{label}: {item['words']} words, {item['stimuli']} tokens, {item['pairs']} pairs"
+        if 'vowels_used' in item:text += f", {item['vowels_used']}/{item['vowels_total']} vowels ({', '.join(item['vowels'])})"
+        details.append(text)
+    stats['details'] += '; '+'; '.join(details)
+    return stats
+
+
+def _reference_plots(groups,prefix):
+    plots = []
+    for family,position,title,references in _reference_specs():
+        panels = [(p,ref) for p in ('V1','V2_faithful','V2_alternating') for ref in references] if family=='within_category' else [(position,ref) for ref in references]
+        rows = (len(panels)+1)//2
+        titles = [(p.replace('_',' ')+' · ' if family=='within_category' else '')+RSA_REFERENCES[ref] for p,ref in panels]
+        figure = make_subplots(rows=rows,cols=2,subplot_titles=titles,horizontal_spacing=.12,vertical_spacing=.2 if rows>1 else .1)
+        for panel,(p,reference) in enumerate(panels):
+            for stage,opacity in (('initial',.35),('final',1.0)):
+                for architecture,dash in (('t1','solid'),('t2','dash')):
+                    for condition,color in CONDITION_COLORS.items():
+                        matched = [g for g in groups if g['info']['architecture']==architecture and g['info']['condition']==condition]
+                        if not matched:continue
+                        label = f'{condition} · {architecture.upper()} · {STAGES[stage]}'
+                        if family=='within_category':
+                            vowels = sorted({vowel for g in matched for vowel in g['rsa'][stage][family][p]['encoder_l2']})
+                            for vowel in vowels:
+                                stats = [_reference_stats(matched,stage,family,p,name,reference,vowel) for name in RSA_REPRS]
+                                trace = _rsa_line(stats,f'/{vowel}/ · {label}',color,dash,False)
+                                trace.opacity=.2*opacity
+                                trace.legendgroup=label
+                                figure.add_trace(trace,row=panel//2+1,col=panel%2+1)
+                        stats = [_reference_stats(matched,stage,family,p,name,reference) for name in RSA_REPRS]
+                        trace = _rsa_line(stats,label+(' · vowel average' if family=='within_category' else ''),color,dash,panel==0)
+                        trace.opacity=opacity
+                        if family=='within_category':trace.line.width=3
+                        trace.legendgroup=label
+                        figure.add_trace(trace,row=panel//2+1,col=panel%2+1)
+        figure.update_yaxes(range=[-1.05,1.05],title_text='Spearman rho',tickvals=[-1,-.5,0,.5,1])
+        figure.update_xaxes(tickangle=-35,tickfont=dict(size=10),categoryorder='array',categoryarray=list(RSA_REPRS.values()))
+        figure.update_layout(legend=dict(font=dict(size=10)))
+        plots.append(_plot_html(figure,f'{title} RSA',f'{prefix}{family}-{position or "all"}',height=1800 if rows==3 else 1250 if rows==2 else 850,top=190,legend_offset=40))
+    return plots
+
+
+def _rsa_line(stats,label,color,dash,legend):
+    return go.Scatter(x=list(RSA_REPRS.values()),y=[item['mean'] for item in stats],mode='lines+markers',
+                      name=label,legendgroup=label,showlegend=legend,line=dict(color=color,dash=dash),connectgaps=False,
+                      error_y=dict(type='data',array=[item['sd'] for item in stats],visible=True),
+                      customdata=[[item['runs'],item['total'],html.escape(item['details'])] for item in stats],
+                      hovertemplate='%{x}<br>Mean rho: %{y:.3f}<br>Estimable runs: %{customdata[0]} / %{customdata[1]}<br>%{customdata[2]}<extra>%{fullData.name}</extra>')
+
+
+def _neural_plot(groups,pairs,prefix,stage):
+    rows = [(position,condition) for position in ('V1','V2') for condition in CONDITION_COLORS]
+    comparisons = [('t1','t1'),('t2','t2'),('t1','t2')]
+    titles = [f'{position} · {condition} · {left.upper()}–{right.upper()}' for position,condition in rows for left,right in comparisons]
+    figure = make_subplots(rows=4,cols=3,subplot_titles=titles,horizontal_spacing=.19,vertical_spacing=.17)
+    for row,(position,condition) in enumerate(rows,1):
+        for column,(left,right) in enumerate(comparisons,1):
+            means,hover = [],[]
+            for first in RSA_REPRS:
+                values = []
+                for second in RSA_REPRS:
+                    if left==right:
+                        items = [(f"{g['info']['trial']} / run {g['info']['run']}",g['rsa'][stage]['neural'][position][first][second])
+                                 for g in groups if g['info']['architecture']==left and g['info']['condition']==condition]
+                    else:
+                        items = [(pair['label'],pair['scores'][stage][position][first][second]) for pair in pairs if pair['condition']==condition]
+                    values.append(_rsa_average(items))
+                means.append([item[0] for item in values]);hover.append([item[1] for item in values])
+            _rsa_heatmap(figure,means,hover,list(RSA_REPRS.values()),list(RSA_REPRS.values()),row,column)
+            figure.update_xaxes(tickfont=dict(size=8),tickangle=-70,title_text=f'{right.upper()} representation',title_font=dict(size=9),row=row,col=column)
+            figure.update_yaxes(tickfont=dict(size=8),title_text=f'{left.upper()} representation',title_font=dict(size=9),row=row,col=column)
+    figure.update_traces(textfont=dict(size=8))
+    return '<section>'+_rsa_figure_html(figure,f'Neural-to-neural RSA · {STAGES[stage]}',f'{prefix}{stage}-neural',2700)+'</section>'
+
+
+def _rsa_section(groups,pairs,prefix,metric="euclidean"):
+    intro = f"""<h2>RSA – {metric.capitalize()}</h2><p>Each representation and reference uses one joint token RDM: first all V1 tokens, then all V2 tokens in matched word order.
+The diagonal blocks contain within-position distances; the off-diagonal blocks contain cross-position distances.
+RSA represents five neural components plus model-generated postnet acoustics. References are underlying backness/height, input acoustics and gold target acoustics.
+Gold target and generated acoustic vectors use reference target vowel intervals; input vectors use source intervals. Generated outputs use teacher forcing off, separately for each stage.</p>
+<p>Within-position RSA compares upper-triangle neural distances from V1 or V2 with reference distances from V1 or V2, producing all four source–reference combinations.
+Each combination uses underlying backness/height and input/target acoustic references in the reference vowel position.</p>
+<p>V2 is faithful when its gold target-surface backness matches its underlying backness and alternating when it differs.
+Cross-position RSA compares V1 with V2 separately in these two word subsets, using the same subset on both sides against underlying backness/height.
+Each subset includes its full cross-position block, including matching-word pairs and same/different phoneme categories. The transposed V2–V1 block gives identical correlations and is not counted twice.</p>
+<p>Within-category RSA compares input/target acoustics separately for each underlying phoneme identity in V1, faithful V2 and alternating V2.
+Faint individual-vowel curves and thicker equal-weight vowel-average curves show means and ±1 sample SD across runs; vowel averages are first calculated over estimable vowels within each run.
+Undefined correlations are omitted. Across-category RSA uses only different-height pairs for underlying-backness comparison and only different-backness pairs for underlying-height comparison, separately within V1/V2.
+The feature being compared may match or differ; all selected pairs are pooled into one correlation per run.</p>
+<p>All RSA line plots overlay before training at 35% opacity and after training at full opacity; individual-vowel curves use an additional 20% opacity.
+Condition colors and T1 solid/T2 dashed styles are shared with regression. Every point averages correlations across runs separately by model, condition and training stage; conditions are never averaged together.
+Correlations use Spearman ranks over selected distance entries. At least three distance entries and nonconstant distances are required.
+Neural-to-neural RSA retains V1/V2 within-position comparisons in 6×6 heatmaps with before/after selectors.</p>
+<p>A word is included only when both vowel tokens and all required references/representations are valid across stages and matched models/conditions.
+Cosine additionally excludes zero vectors, checking encoder validity after concatenating directions. No pair is removed because its vowels share a word or phoneme category in cross-position RSA.</p>"""
+    lines = [f"{g['info']['architecture']} / {g['info']['trial']} / {g['info']['condition']} / run {g['info']['run']}: {g['rsa_exclusions']['included_words']} included words; {g['rsa_exclusions']['direct_words']} invalid/incomplete words in this run; {g['rsa_exclusions']['excluded_words']} excluded after matching" for g in groups]
+    intro += '<details><summary>Joint-token inclusion and exclusions</summary><pre>'+html.escape('\n'.join(lines) or 'None')+'</pre></details>'
+    plots = _reference_plots(groups,prefix)
+    plots.append(_stage_tabs({stage:_neural_plot(groups,pairs,prefix,stage) for stage in STAGES},f'{prefix}neural-'))
+    return intro+''.join(plots)
+
+
+def plot_neural_repr(results, report_file, pending):
+    """Write the shared regression and RSA HTML report."""
+    report_file=Path(report_file)
+    groups=results['groups']
+    raw_runs=results['raw_runs']
+    euclidean_groups=results['rsa_groups']['euclidean']
+    cosine_groups=results['rsa_groups']['cosine']
+    rsa_pairs=results['rsa_pairs']['euclidean']
+    cosine_pairs=results['rsa_pairs']['cosine']
+    settings = sorted({neural_repr_setting(group["info"]) for group in groups})
+    options, sections = [], []
+    for index, setting in enumerate(settings):
+        language, property_name, direction = setting
+        label = f"{language} · property: {property_name or 'none'} · {direction}"
+        options.append(f'<option value="setting-{index}">{html.escape(label)}</option>')
+        selected = [group for group in groups if neural_repr_setting(group["info"]) == setting]
+        raw = [item for item in raw_runs if item["setting"] == setting]
+        plots = _setting_plots(selected, raw, f"setting-{index}-vowel-")
+        timelines = _timeline_plots(selected, raw, f"setting-{index}-timeline-")
+        pairs = [pair for pair in rsa_pairs if pair["setting"] == setting]
+        euclidean = _rsa_section([g for g in euclidean_groups if neural_repr_setting(g['info'])==setting], pairs, f"setting-{index}-rsa-euclidean-")
+        cosine = _rsa_section([group for group in cosine_groups if neural_repr_setting(group['info']) == setting],
+                              [pair for pair in cosine_pairs if pair['setting'] == setting], f"setting-{index}-rsa-cosine-", 'cosine')
+        rows, excluded = [], []
+        for group in selected:
+            info = group["info"]
+            values = [info[key] for key in ("architecture", "trial", "condition", "run", "epoch")]
+            values += [info["test_items"], group["matched_words"], len(group["excluded_keys"]), info["split"]["split_id"]]
+            rows.append("<tr>" + "".join(f"<td>{html.escape(str(value))}</td>" for value in values) + "</tr>")
+            for item in info["skipped"]:
+                excluded.append(f"{info['architecture']} / {info['trial']} / {info['condition']} / run {info['run']}: "
+                                f"item {item['dataset_index']} {item['ur']} — {item['reason']} ({', '.join(item['stages'])})")
+            own = {item["key"] for item in info["skipped"]}
+            for key in group["excluded_keys"]:
+                if key not in own:
+                    excluded.append(f"{info['architecture']} / {info['trial']} / {info['condition']} / run {info['run']}: "
+                                    f"{key} — excluded from a matching model/condition/stage")
+        table = """<h2>Included runs</h2><div class="table"><table><thead><tr>
+<th>Model</th><th>Trial</th><th>Condition</th><th>Run</th><th>Final epoch</th><th>Test words</th>
+<th>Common included words</th><th>Excluded words</th><th>Classifier split ID</th></tr></thead><tbody>""" + "".join(rows) + "</tbody></table></div>"
+        sections.append(f'<article id="setting-{index}"{ " hidden" if index else ""}>'
+                        f'<div data-analysis="vowels">{plots}</div>'
+                        f'<div data-analysis="timeline" hidden>{timelines}</div>'
+                        f'<div data-analysis="rsa-euclidean" hidden>{euclidean}</div>'
+                        f'<div data-analysis="rsa-cosine" hidden>{cosine}</div>'
+                        f'{table}'
+                        '<details><summary>Excluded words</summary><pre>'
+                        + html.escape("\n".join(excluded) or "None") + "</pre></details></article>")
+    document = '''<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Vowel classification and representational similarity</title>
+<style>body{font:15px system-ui;margin:28px;color:#202630;background:#f7f8fa}section{background:white;margin:24px 0}
+p{max-width:1100px;line-height:1.6}table{border-collapse:collapse}td,th{padding:8px;border:1px solid #ccd2da;text-align:left}
+pre{white-space:pre-wrap}.table{overflow-x:auto}
+.stage-tabs [role="tablist"]{display:flex;gap:8px;margin:20px 0}
+.stage-tabs button{padding:9px 18px;border:1px solid #aab3bf;border-radius:5px;background:white;cursor:pointer}
+.stage-tabs button[aria-selected="true"]{background:#243b53;color:white}
+[hidden]{display:none!important}select{padding:6px}</style>
+<h1>Vowel representations: raw input, before training, and final models</h1>
+<label>Analysis setting <select id="analysis-setting">__OPTIONS__</select></label>
+<label>Analysis <select id="analysis-type"><option value="vowels">Vowel-interval regression</option>
+<option value="timeline">Word-timeline regression</option>
+<option value="rsa-euclidean">RSA – Euclidean</option><option value="rsa-cosine">RSA – Cosine</option></select></label>
+<details open><summary>Analysis notes</summary>
+<p><strong>Models and representations.</strong> Analyses use test-set stimuli evaluated without text or audio teacher forcing at epoch −1 and the final training epoch.
+The five neural representations are encoder layer 2 with forward/backward outputs concatenated, decoder attention context, decoder LSTM hidden output,
+synthesizer context/upsampling, and synthesizer LSTM layer 2 hidden output. RSA also includes model-generated postnet acoustics as a sixth representation.
+Input and encoder vowel vectors use reference source intervals; synthesizer, generated-acoustic and gold target-acoustic vectors use reference target intervals.
+Decoder vowel vectors use reference target phoneme positions. Reference locations need not coincide with the activity of an untrained model.</p>
+<p><strong>Vowel-interval regression.</strong> Logistic regression predicts underlying V1/V2 backness and height from V1 or V2 vowel vectors.
+Four figures cover V1→V1, V1→V2, V2→V1 and V2→V2, with backness on the left and height on the right.
+Same-vowel predictions assess segmental information; cross-vowel predictions assess contextual information accessible to the classifier.
+Each task uses five-fold word-type cross-validation, training-fold standardization and L2 logistic regression (C=1, balanced class weights).
+Balanced accuracy is calculated from pooled held-out predictions. Initial and final models share each plot at 35% and 100% opacity; the raw-input baseline is gray dotted.</p>
+<p><strong>Word-timeline regression.</strong> Separate classifiers predict the same four underlying features at each timestep, separately for each word structure.
+Acoustic sequences exclude padding and are interpolated to 21 normalized positions. Decoder sequences use phoneme positions, displayed at equal-slot centers.
+Gray grid lines mark schematic phoneme slots rather than measured acoustic boundaries.
+Each figure has five representation rows and six columns: backness [raw input, V1, V2], then height [raw input, V1, V2].
+Raw-input curves use solid V1 and dashed V2 gray lines. Each figure has its own before/after-training selection; shading shows ±1 sample SD across runs.</p>
+<p><strong>RSA measures.</strong> The Euclidean and cosine pages compare token-pair distances using Spearman correlation.
+Joint token RDMs order all V1 tokens first and all V2 tokens second, in matched word order.
+References encode underlying backness, underlying height, input acoustics and gold target acoustics.
+Feature distances are 0 for matching values and 1 for different values. Acoustic references use mean dB mel spectra over the corresponding vowel intervals.</p>
+<p><strong>Within-position and across-position RSA.</strong> Neural distances within V1 or V2 are compared with reference distances within V1 or V2 in matched word order.
+Four figures show V1→V1, V1→V2, V2→V1 and V2→V2, each against underlying backness/height and input/target acoustics at the reference position.
+V2 is faithful when its target-surface backness matches its underlying backness and alternating otherwise.
+Two across-position figures use faithful and alternating V2 word subsets, with matching words on both the V1 and V2 sides, against underlying backness/height.
+Every distance within each subset's V1–V2 block is included, including matching-word and same/different-phoneme pairs. The transposed V2–V1 block gives the same correlations.</p>
+<p><strong>Within-category and across-category RSA.</strong> Categories are individual underlying phoneme identities.
+Within-category comparisons use same-phoneme pairs against input/target acoustics, with six panels covering V1, faithful V2 and alternating V2 × the two acoustic references.
+Faint curves show individual vowels. Thicker curves average estimable vowel correlations equally within each run, followed by mean ±1 sample SD across runs.
+Undefined vowel correlations are omitted and contributing counts are reported.
+Across-category comparisons have separate V1 and V2 figures. Backness comparisons retain only different-height pairs; height comparisons retain only different-backness pairs.
+The feature being compared can match or differ, and each comparison pools the selected pairs into one correlation per run.</p>
+<p><strong>RSA plotting.</strong> All RSA line figures overlay before training at 35% opacity and after training at full opacity; individual-vowel curves use an additional 20% opacity.
+Line-plot error bars show ±1 sample SD across runs; hover text reports estimates and contributing counts. Constant distances or fewer than three distance entries produce blank scores.</p>
+<p><strong>Neural-to-neural RSA.</strong> Heatmaps compare all 6×6 representation pairs within T1, within T2 and between T1/T2, separately for V1/V2 and condition.
+Heatmap cells show run-averaged correlations to two decimal places and retain independent before/after-training selections.</p>
+<p><strong>Conditions, averaging and inclusion.</strong> Harmony is red (#D53E4F), disharmony is blue (#3288BD); model curves use solid T1 and dashed T2 lines.
+Scores are averaged across runs separately for each model, condition, setting and selected stage; conditions are never averaged together.
+Regression error bars show ±1 sample SD when at least two run scores are available. Missing scores are blank.
+Language/property/direction settings are separate, and corresponding runs use matched stimuli and classifier folds.
+Segmentation errors or invalid vectors exclude affected words from matching comparisons. RSA requires both vowel tokens of a word to be valid across required representations, references and stages;
+cosine additionally excludes zero vectors, checking encoder validity after concatenating directions. Inclusion and exclusion counts are reported.</p></details>
+<script>__PLOTLY__</script>__SECTIONS__
+<script>function selectAnalysis(){
+ const setting=document.getElementById('analysis-setting').value,type=document.getElementById('analysis-type').value;
+ document.querySelectorAll('article[id^="setting-"]').forEach(section=>{section.hidden=section.id!==setting});
+ document.querySelectorAll('[data-analysis]').forEach(section=>{section.hidden=section.dataset.analysis!==type});
+ window.dispatchEvent(new Event('resize'));
+}
+['analysis-setting','analysis-type'].forEach(id=>document.getElementById(id).addEventListener('change',selectAnalysis));
+</script></html>'''
+    if not groups:
+        sections.append("<p>No complete results yet. Rerun interpretability mode to extract gold target acoustics, surface labels and generated acoustics from both final and epoch −1 models.</p>")
+    if pending:
+        notice = '<p>Gold target acoustics, target-surface labels or generated acoustics are missing for these cached runs. Rerun interpretability mode with the epoch −1 and final model files to include them. Rebuilding HTML alone cannot extract predictions.</p><pre>' + html.escape('\n'.join(pending)) + '</pre>'
+        sections.insert(0, notice)
+    # Insert the selector options, Plotly library and analysis sections.
+    document = document.replace("__OPTIONS__", "".join(options)).replace("__PLOTLY__", get_plotlyjs()).replace("__SECTIONS__", "".join(sections))
+    Path(report_file).parent.mkdir(parents=True, exist_ok=True)
+    Path(report_file).write_text(document, encoding="utf-8")
+
+
+def rebuild_neural_repr_report(recorder, report_file) -> None:
+    """Recalculate saved-vector analyses and write the shared CSVs and HTML."""
+    report_file = Path(report_file).resolve()
+    # Load archived vectors and calculate regression and RSA scores.
+    groups,pending = recorder.load_neural_repr(report_file)
+    results = analyze_neural_repr(groups)
+    # Record separate column stores for regression and RSA.
+    recorder.record_neural_regression(results)
+    recorder.record_neural_rsa(results)
+    # Replace the score tables and shared HTML report.
+    save_neural_repr_scores(recorder.neural_regression_store,report_file.with_name(report_file.stem+'_regression.csv'))
+    save_neural_repr_scores(recorder.neural_rsa_store,report_file.with_name(report_file.stem+'_rsa.csv'))
+    plot_neural_repr(results,report_file,pending)

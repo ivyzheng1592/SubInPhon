@@ -3,6 +3,8 @@
 # Data is recorded into dictionary in AudioRecorder
 
 import os
+from pathlib import Path
+import random
 from typing import Any, Optional, List, Tuple
 import tqdm
 import torch
@@ -11,7 +13,7 @@ import torch.nn as nn
 import utils
 import re
 import hyper_params as hp
-from audio_interpretability import evaluate_representations
+import audio_interpretability as interpretability
 
 
 class AudioTrainer:
@@ -43,9 +45,9 @@ class AudioTrainer:
         pred_durations: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 
-        duration_loss = torch.zeros((), device=spec.device)
         # a target frame is valid when at least one mel bin differs from padding (-100)
         valid_frames = trg_aud.ne(-100).any(dim=2, keepdim=True)
+        duration_loss = torch.zeros((), device=spec.device)
 
         if pred_durations is not None:
             # summarize the masked durations over text slots
@@ -337,12 +339,12 @@ class AudioTrainer:
         utils.plot_embed_updated(phone_spaces, focus, self.recorder.embed_plot)
         print(f"Run {self.recorder.run_num} embedding plots and files are saved for investigation")
 
-    def evaluate_audio_embedding(
+    def evaluate_acous_repr(
         self,
         dataloader: Any,
         eval_epoch: int = hp.n_epochs - 1,
     ) -> None:
-        # Load the saved model checkpoint used for audio embedding inspection.
+        # Load the saved model checkpoint used for acoustic representation inspection.
         model_file = os.path.join(
             self.recorder.model_dir,
             self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth"
@@ -350,9 +352,11 @@ class AudioTrainer:
         self.seq2seq.load_state_dict(torch.load(model_file, map_location=hp.device))
         self.seq2seq.eval()
 
-        # Run the model over the evaluation dataloader and extract vowel embeddings.
+        # Include every evaluation item in dataset order.
+        loader = self.recorder.dataset.get_eval_dataloader(dataloader.dataset,hp.batch_size)
+        # Run the model over the evaluation dataloader and extract vowel representations.
         with torch.no_grad():
-            for i, input in enumerate(dataloader):
+            for i, (input,n_items) in enumerate(loader):
                 src_txt, src_aud, trg_txt, trg_aud = input
                 model_output = self.seq2seq(input, 0, 0)
                 if len(model_output) == 6:
@@ -360,7 +364,7 @@ class AudioTrainer:
                 else:
                     _, pred_txt, pred_spec, _, _ = model_output
 
-                for j in range(hp.batch_size):
+                for j in range(n_items):
                     # Recover the word strings for direct audio-reference lookup.
                     ur_string, sr_string, _ = self.recorder.tensor2string(
                         src_txt[:, j],
@@ -379,50 +383,75 @@ class AudioTrainer:
                     if not os.path.exists(trg_textgrid):
                         raise FileNotFoundError(f"Could not find TextGrid for {sr_ref} in {textgrid_dir}")
 
-                    # Record one row per vowel token into the audio embedding store.
+                    # Record one row per vowel token into the acoustic representation store.
                     item_index = i * hp.batch_size + j
-                    self.recorder.record_audio_embedding("source", src_aud[j, 0], src_textgrid, ur_string, item_index)
-                    self.recorder.record_audio_embedding("target", trg_aud[j, 0], trg_textgrid, sr_string, item_index)
-                    self.recorder.record_audio_embedding("pred", pred_spec[j, 0], trg_textgrid, sr_string, item_index)
+                    self.recorder.record_acous_repr("source", src_aud[j, 0], src_textgrid, ur_string, item_index)
+                    self.recorder.record_acous_repr("target", trg_aud[j, 0], trg_textgrid, sr_string, item_index)
+                    self.recorder.record_acous_repr("pred", pred_spec[j, 0], trg_textgrid, sr_string, item_index)
 
-        # Save the embedding store and the derived vowel distance store to CSV files.
-        self.recorder.record_vowel_distance()
-        utils.save_to_file(self.recorder.aud_embed_store, self.recorder.aud_embed_file)
-        utils.save_to_file(self.recorder.aud_vowel_distance_store, self.recorder.aud_vowel_distance_file)
+        # Save the acoustic representation and vowel-distance stores to CSV files.
+        self.recorder.record_acous_vowel_distance()
+        utils.save_to_file(self.recorder.acous_repr_store, self.recorder.acous_repr_file)
+        utils.save_to_file(self.recorder.acous_vowel_distance_store, self.recorder.acous_vowel_distance_file)
 
-        # Plot the predicted vowel embeddings and the interactive audio embedding views.
-        static_embed_item_count = utils.plot_aud_embed(
-            self.recorder.aud_embed_store,
-            self.recorder.pred_embed_plot,
-            self.recorder.pred_embed_plot_pc2,
+        # Plot the predicted vowel representations and the interactive acoustic representation views.
+        static_acous_item_count = utils.plot_acous_repr(
+            self.recorder.acous_repr_store,
+            self.recorder.predicted_acous_repr_plot,
+            self.recorder.predicted_acous_repr_pc2_plot,
         )
-        embed_item_count = utils.plot_aud_embed_updated(
-            self.recorder.aud_embed_store,
-            self.recorder.aud_embed_plot,
+        acous_item_count = utils.plot_acous_repr_updated(
+            self.recorder.acous_repr_store,
+            self.recorder.acous_repr_plot,
         )
-        distance_item_count = utils.plot_aud_vowel_distance(
-            self.recorder.aud_vowel_distance_store,
-            self.recorder.aud_vowel_distance_plot,
+        acous_distance_item_count = utils.plot_acous_vowel_distance(
+            self.recorder.acous_vowel_distance_store,
+            self.recorder.acous_vowel_distance_plot,
         )
 
         print(
-            f"Run {self.recorder.run_num} source, target, and predicted audio embedding plots are saved "
-            f"({static_embed_item_count} items in plot_aud_embed; "
-            f"{embed_item_count} items in plot_aud_embed_updated; "
-            f"{distance_item_count} items in plot_aud_vowel_distance)"
+            f"Run {self.recorder.run_num} source, target, and predicted acoustic representation plots are saved "
+            f"({static_acous_item_count} items in plot_acous_repr; "
+            f"{acous_item_count} items in plot_acous_repr_updated; "
+            f"{acous_distance_item_count} items in plot_acous_vowel_distance)"
         )
 
-    def evaluate_representations(
+    def evaluate_neural_repr(
         self,
         dataloader: Any,
         eval_epoch: int = hp.n_epochs - 1,
-        report_file: str = hp.interpretability_report,
+        report_file: str = hp.neural_repr_report,
     ) -> None:
-        model_file = os.path.join(
-            self.recorder.model_dir,
-            self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth",
-        )
-        evaluate_representations(
-            self.seq2seq, self.recorder, dataloader, model_file,
-            report_file,
-        )
+        # Resolve the final and initial model files.
+        model_file = Path(self.recorder.model_dir) / (self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth")
+        model_file = model_file.resolve()
+        initial_file = model_file.with_name(self.recorder.run_root + "_epoch-1_seq2seq.pth")
+        model_files = dict(final=model_file,initial=initial_file)
+        # Prepare stimulus identities, underlying labels and classification folds.
+        context = interpretability.prepare_neural_repr(self.recorder,dataloader.dataset)
+        # Include every test item through the dataset evaluation loader.
+        loader = self.recorder.dataset.get_eval_dataloader(dataloader.dataset,hp.batch_size)
+        # Store the current model and Python random state.
+        previous_weights = {name:value.detach().cpu().clone() for name,value in self.seq2seq.state_dict().items()}
+        previous_mode = self.seq2seq.training
+        random_state = random.getstate()
+        stages,intervals = {},{}
+        try:
+            self.seq2seq.eval()
+            # Extract representations from each saved model.
+            for stage,path in model_files.items():
+                print(f"Neural representation {stage}: extracting {len(context['indices'])} test stimuli",flush=True)
+                self.seq2seq.load_state_dict(torch.load(path,map_location=next(self.seq2seq.parameters()).device,weights_only=True))
+                stages[stage] = interpretability.extract_neural_repr(self.seq2seq,self.recorder,loader,context,intervals)
+        finally:
+            # Restore the model and Python random state.
+            self.seq2seq.load_state_dict(previous_weights)
+            self.seq2seq.train(previous_mode)
+            random.setstate(random_state)
+        # Record the run archive and rebuild the shared analysis outputs.
+        architecture = 't2' if hasattr(self.seq2seq,'gaussian_upsample') else 't1'
+        self.recorder.record_neural_repr(context,stages,model_files,eval_epoch,architecture,report_file)
+        print("Neural representation: calculating regression and RSA from saved runs",flush=True)
+        utils.rebuild_neural_repr_report(self.recorder,report_file)
+        info = self.recorder.neural_repr_info
+        print(f"Neural representation: initial/final models, {len(info['rows'])//2}/{info['test_items']} words before shared exclusions; {report_file}")
