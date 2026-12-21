@@ -65,17 +65,17 @@ class AudioRecorder(TextRecorder):
 
         # Create the regression result store.
         self.neural_regression_store = {
-            'language':[], 'property':[], 'direction':[], 'trial':[], 'run':[],
-            'architecture':[], 'condition':[], 'stage':[], 'analysis':[], 'representation':[],
-            'source_position':[], 'target_position':[], 'feature':[], 'word_structure':[], 'timestep':[], 'score':[],
+            'language': [], 'property': [], 'direction': [], 'trial': [], 'run': [],
+            'architecture': [], 'condition': [], 'stage': [], 'analysis': [], 'representation': [],
+            'source_position': [], 'target_position': [], 'feature': [], 'word_structure': [], 'timestep': [], 'score': [],
         }
 
         # Create the RSA result store.
         self.neural_rsa_store = {
-            'language':[], 'property':[], 'direction':[], 'trial':[], 'run':[],
-            'architecture':[], 'condition':[], 'stage':[], 'analysis':[], 'representation':[],
-            'comparison_architecture':[], 'comparison_trial':[], 'comparison_representation':[],
-            'distance':[], 'source_position':[], 'target_position':[], 'v2_status':[], 'reference':[], 'phoneme':[], 'score':[],
+            'language': [], 'property': [], 'direction': [], 'trial': [], 'run': [],
+            'architecture': [], 'condition': [], 'stage': [], 'analysis': [], 'representation': [],
+            'comparison_architecture': [], 'comparison_trial': [], 'comparison_representation': [],
+            'distance': [], 'source_position': [], 'target_position': [], 'v2_status': [], 'reference': [], 'phoneme': [], 'score': [],
         }
 
         # Build the acoustic representation result directory.
@@ -312,39 +312,39 @@ class AudioRecorder(TextRecorder):
     @staticmethod
     def load_neural_repr(report_file):
         """Read compatible representation archives and list incomplete runs."""
-        report_file=Path(report_file).resolve()
-        archive_dir=report_file.parent/(report_file.stem+'_data')
+        report_file = Path(report_file).resolve()
+        archive_dir = report_file.parent/(report_file.stem+'_data')
         groups, pending = [], []
         for path in sorted(Path(archive_dir).glob("*.npz")):
             with np.load(path, allow_pickle=False) as saved:
                 info = json.loads(str(saved["metadata"].item()))
                 if info.get("schema") != SCHEMA:
                     continue
-                if any(f'{stage}__generated_output' not in saved.files for stage in STAGES) or 'target_acoustics' not in saved.files or any('surface_backness' not in row for row in info.get('rows',[])):
+                if any(f'{stage}__generated_output' not in saved.files for stage in STAGES) or 'target_acoustics' not in saved.files or any('surface_backness' not in row for row in info.get('rows', [])):
                     pending.append(f"{info['architecture']} / {info['trial']} / {info['condition']} / run {info['run']}")
                     continue
                 arrays = {name: saved[name].copy() for name in saved.files if name != "metadata"}
             groups.append({"info": info, "arrays": arrays})
-        return groups,pending
+        return groups, pending
 
 
-    def record_neural_repr(self, context, stages, model_files, eval_epoch, architecture, report_file):
+    def record_neural_repr(self, test_info, stages, model_files, eval_epoch, architecture, report_file):
         """Save matched initial/final representations and run metadata."""
-        indices,inputs=context['indices'],context['inputs']
-        targets,folds,split=context['targets'],context['folds'],context['split']
+        indices, inputs = test_info['indices'], test_info['inputs']
+        targets, folds, split = test_info['targets'], test_info['folds'], test_info['split']
         # Combine initial and final extraction exclusions.
-        skipped={}
-        for stage in ('final','initial'):
-            for key,item in stages[stage]['skipped'].items():
-                skipped.setdefault(key,dict(item,stages=[]))['stages'].append(stage)
+        skipped = {}
+        for stage in ('final', 'initial'):
+            for key, item in stages[stage]['skipped'].items():
+                skipped.setdefault(key, dict(item, stages=[]))['stages'].append(stage)
         # Record the run, model files and feature labels.
         info = {
             "schema": SCHEMA, "architecture": architecture,
             "trial": self.trial_num, "language": self.lang_name, "property": self.property,
             "direction": self.directionality, "condition": self.condition, "run": self.run_num,
             "epoch": eval_epoch, "seed": hp.base_seed, "inputs": inputs, "split": split,
-            "model_files": {stage:str(path) for stage,path in model_files.items()},
-            "model_file_hashes": {stage:hashlib.sha256(path.read_bytes()).hexdigest() for stage,path in model_files.items()},
+            "model_files": {stage: str(path) for stage, path in model_files.items()},
+            "model_file_hashes": {stage: hashlib.sha256(Path(path).read_bytes()).hexdigest() for stage, path in model_files.items()},
             "teacher_forcing": {"text": 0.0, "audio": 0.0}, "test_items": len(indices),
             "generated_acoustics": "postnet output averaged over reference target vowel intervals",
             "gold_acoustics": "target spectrogram averaged over reference target vowel intervals",
@@ -373,16 +373,16 @@ class AudioRecorder(TextRecorder):
         identity = {key: info[key] for key in ("architecture", "trial", "language", "property", "direction", "condition", "run")}
         archive = archive_dir / (hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20] + ".npz")
         # Write the compressed arrays and metadata to the run archive.
-        archive_dir.mkdir(parents=True,exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=archive_dir,suffix='.npz',delete=False) as temporary:
-            temporary_path=Path(temporary.name)
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=archive_dir, suffix='.npz', delete=False) as temporary:
+            temporary_path = Path(temporary.name)
         try:
-            np.savez_compressed(temporary_path,metadata=np.array(json.dumps(info,ensure_ascii=False)),**arrays)
-            os.replace(temporary_path,archive)
+            np.savez_compressed(temporary_path, metadata=np.array(json.dumps(info, ensure_ascii=False)), **arrays)
+            os.replace(temporary_path, archive)
         finally:
             temporary_path.unlink(missing_ok=True)
-        self.neural_repr_info=info
-        self.neural_repr_file=archive
+        self.neural_repr_info = info
+        self.neural_repr_file = archive
 
     def record_neural_regression(self, results) -> None:
         """Record individual-run vowel-interval and word-timeline scores."""
@@ -391,36 +391,36 @@ class AudioRecorder(TextRecorder):
             values.clear()
         neural_regression_store = self.neural_regression_store
         # Collect the model stages and shared acoustic baselines.
-        runs=[]
+        runs = []
         for group in results['groups']:
             for stage in STAGES:
-                runs.append((group['info'],stage,group['scores'][stage],group['timeline_scores'][stage]))
+                runs.append((group['info'], stage, group['scores'][stage], group['timeline_scores'][stage]))
         for raw in results['raw_runs']:
-            language,property_name,direction=raw['setting']
-            info=dict(language=language,property=property_name,direction=direction,run=raw['run'],architecture='shared_input',condition='shared_input')
-            runs.append((info,'shared',{'raw_input':raw['scores']},raw['timeline_scores']))
-        for info,stage,vowels,timelines in runs:
-            context={name:info.get(name,'') for name in ('language','property','direction','trial','run','architecture','condition')}
+            language, property_name, direction = raw['setting']
+            info = dict(language=language, property=property_name, direction=direction, run=raw['run'], architecture='shared_input', condition='shared_input')
+            runs.append((info, 'shared', {'raw_input': raw['scores']}, raw['timeline_scores']))
+        for info, stage, vowels, timelines in runs:
+            run_info = {name: info.get(name, '') for name in ('language', 'property', 'direction', 'trial', 'run', 'architecture', 'condition')}
             # Record one row per vowel-interval classification task.
-            for name,tasks in vowels.items():
-                for task,stats in tasks.items():
-                    source,target_feature=task.split('_to_')
-                    target,feature=target_feature.split('_',1)
-                    row=dict(context,stage=stage,analysis='vowel_interval_regression',representation=name,
-                             source_position=source,target_position=target,feature=feature,score=stats['score'])
+            for name, tasks in vowels.items():
+                for task, stats in tasks.items():
+                    source, target_feature = task.split('_to_')
+                    target, feature = target_feature.split('_', 1)
+                    row = dict(run_info, stage=stage, analysis='vowel_interval_regression', representation=name,
+                             source_position=source, target_position=target, feature=feature, score=stats['score'])
                     for column in neural_regression_store:
-                        neural_regression_store[column].append(row.get(column,''))
+                        neural_regression_store[column].append(row.get(column, ''))
             # Record one row per timeline position and classification task.
-            for structure,vectors in timelines.items():
-                for name,panel in vectors.items():
-                    for task,sequence in panel['tasks'].items():
-                        target,feature=task.split('_',1)
-                        steps=(100*(np.arange(len(sequence))+.5)/len(sequence)).tolist() if name.startswith('decoder') else np.linspace(0,100,len(sequence)).tolist()
-                        for timestep,stats in zip(steps,sequence):
-                            row=dict(context,stage=stage,analysis='word_timeline_regression',representation=name,
-                                     target_position=target,feature=feature,word_structure=structure,timestep=float(timestep),score=stats['score'])
+            for structure, vectors in timelines.items():
+                for name, panel in vectors.items():
+                    for task, sequence in panel['tasks'].items():
+                        target, feature = task.split('_', 1)
+                        steps = (100*(np.arange(len(sequence))+.5)/len(sequence)).tolist() if name.startswith('decoder') else np.linspace(0, 100, len(sequence)).tolist()
+                        for timestep, stats in zip(steps, sequence):
+                            row = dict(run_info, stage=stage, analysis='word_timeline_regression', representation=name,
+                                     target_position=target, feature=feature, word_structure=structure, timestep=float(timestep), score=stats['score'])
                             for column in neural_regression_store:
-                                neural_regression_store[column].append(row.get(column,''))
+                                neural_regression_store[column].append(row.get(column, ''))
 
     def record_neural_rsa(self, results) -> None:
         """Record individual-run neural-to-reference and neural-to-neural scores."""
@@ -428,46 +428,46 @@ class AudioRecorder(TextRecorder):
         for values in self.neural_rsa_store.values():
             values.clear()
         neural_rsa_store = self.neural_rsa_store
-        for metric,groups in results['rsa_groups'].items():
-            runs=[(group['info'],group['rsa'],None) for group in groups]
-            runs.extend((pair['left_info'],pair['scores'],pair['right_info']) for pair in results['rsa_pairs'][metric])
-            for info,scores,peer in runs:
-                context={name:info.get(name,'') for name in ('language','property','direction','trial','run','architecture','condition')}
-                for stage,stage_scores in scores.items():
+        for metric, groups in results['rsa_groups'].items():
+            runs = [(group['info'], group['rsa'], None) for group in groups]
+            runs.extend((pair['left_info'], pair['scores'], pair['right_info']) for pair in results['rsa_pairs'][metric])
+            for info, scores, peer in runs:
+                run_info = {name: info.get(name, '') for name in ('language', 'property', 'direction', 'trial', 'run', 'architecture', 'condition')}
+                for stage, stage_scores in scores.items():
                     # Collect the reference comparisons and representation pairs.
-                    entries=[]
+                    entries = []
                     if peer is not None:
-                        for position,firsts in stage_scores.items():
-                            for first,seconds in firsts.items():
-                                for second,stats in seconds.items():
-                                    entries.append(('neural_to_neural',position,first,second,'','',stats))
+                        for position, firsts in stage_scores.items():
+                            for first, seconds in firsts.items():
+                                for second, stats in seconds.items():
+                                    entries.append(('neural_to_neural', position, first, second, '', '', stats))
                     else:
-                        for family in ('within_position','cross_position','within_category','within_category_average','across_category','neural'):
-                            for position,names in stage_scores[family].items():
-                                for name,values in names.items():
+                        for family in ('within_position', 'cross_position', 'within_category', 'within_category_average', 'across_category', 'neural'):
+                            for position, names in stage_scores[family].items():
+                                for name, values in names.items():
                                     if family=='neural':
-                                        for other,stats in values.items():
-                                            entries.append(('neural_to_neural',position,name,other,'','',stats))
+                                        for other, stats in values.items():
+                                            entries.append(('neural_to_neural', position, name, other, '', '', stats))
                                     elif family=='within_category':
-                                        for vowel,references in values.items():
-                                            for reference,stats in references.items():
-                                                entries.append((family,position,name,'',reference,vowel,stats))
+                                        for vowel, references in values.items():
+                                            for reference, stats in references.items():
+                                                entries.append((family, position, name, '', reference, vowel, stats))
                                     else:
-                                        for reference,stats in values.items():
-                                            entries.append((family,position,name,'',reference,'',stats))
+                                        for reference, stats in values.items():
+                                            entries.append((family, position, name, '', reference, '', stats))
                     # Record the vowel positions, V2 status and individual-run score.
-                    for family,position,name,other,reference,vowel,stats in entries:
-                        status=''
-                        if family=='within_position':source,target=position.split('_to_')
-                        elif family=='cross_position':source,target,status='V1','V2',position
+                    for family, position, name, other, reference, vowel, stats in entries:
+                        status = ''
+                        if family=='within_position':source, target = position.split('_to_')
+                        elif family=='cross_position':source, target, status = 'V1', 'V2', position
                         else:
-                            source=target=position.split('_')[0]
-                            if position.startswith('V2_'):status=position.split('_',1)[1]
-                        row=dict(context,stage=stage,analysis=family,representation=name,comparison_representation=other,
-                                 distance=metric,source_position=source,target_position=target,v2_status=status,
-                                 reference=reference,phoneme=vowel,score=stats['rho'])
+                            source = target = position.split('_')[0]
+                            if position.startswith('V2_'):status = position.split('_', 1)[1]
+                        row = dict(run_info, stage=stage, analysis=family, representation=name, comparison_representation=other,
+                                 distance=metric, source_position=source, target_position=target, v2_status=status,
+                                 reference=reference, phoneme=vowel, score=stats['rho'])
                         if other:
-                            right=peer if peer is not None else info
-                            row.update(comparison_architecture=right['architecture'],comparison_trial=right['trial'])
+                            right = peer if peer is not None else info
+                            row.update(comparison_architecture=right['architecture'], comparison_trial=right['trial'])
                         for column in neural_rsa_store:
-                            neural_rsa_store[column].append(row.get(column,''))
+                            neural_rsa_store[column].append(row.get(column, ''))

@@ -3,7 +3,6 @@
 # Data is recorded into dictionary in AudioRecorder
 
 import os
-from pathlib import Path
 import random
 from typing import Any, Optional, List, Tuple
 import tqdm
@@ -352,11 +351,9 @@ class AudioTrainer:
         self.seq2seq.load_state_dict(torch.load(model_file, map_location=hp.device))
         self.seq2seq.eval()
 
-        # Include every evaluation item in dataset order.
-        loader = self.recorder.dataset.get_eval_dataloader(dataloader.dataset,hp.batch_size)
         # Run the model over the evaluation dataloader and extract vowel representations.
         with torch.no_grad():
-            for i, (input,n_items) in enumerate(loader):
+            for i, (input, n_items) in enumerate(dataloader):
                 src_txt, src_aud, trg_txt, trg_aud = input
                 model_output = self.seq2seq(input, 0, 0)
                 if len(model_output) == 6:
@@ -422,36 +419,48 @@ class AudioTrainer:
         eval_epoch: int = hp.n_epochs - 1,
         report_file: str = hp.neural_repr_report,
     ) -> None:
-        # Resolve the final and initial model files.
-        model_file = Path(self.recorder.model_dir) / (self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth")
-        model_file = model_file.resolve()
-        initial_file = model_file.with_name(self.recorder.run_root + "_epoch-1_seq2seq.pth")
-        model_files = dict(final=model_file,initial=initial_file)
+        # Set the final and initial model file paths.
+        model_file = os.path.join(
+            self.recorder.model_dir,
+            self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth"
+        )
+        initial_file = os.path.join(
+            self.recorder.model_dir,
+            self.recorder.run_root + "_epoch-1_seq2seq.pth"
+        )
+        model_files = dict(final=model_file, initial=initial_file)
         # Prepare stimulus identities, underlying labels and classification folds.
-        context = interpretability.prepare_neural_repr(self.recorder,dataloader.dataset)
-        # Include every test item through the dataset evaluation loader.
-        loader = self.recorder.dataset.get_eval_dataloader(dataloader.dataset,hp.batch_size)
+        test_info = interpretability.prepare_neural_repr(self.recorder, dataloader.dataset)
         # Store the current model and Python random state.
-        previous_weights = {name:value.detach().cpu().clone() for name,value in self.seq2seq.state_dict().items()}
+        previous_weights = {name: value.detach().cpu().clone() for name, value in self.seq2seq.state_dict().items()}
         previous_mode = self.seq2seq.training
         random_state = random.getstate()
-        stages,intervals = {},{}
+        stages, intervals = {}, {}
         try:
             self.seq2seq.eval()
             # Extract representations from each saved model.
-            for stage,path in model_files.items():
-                print(f"Neural representation {stage}: extracting {len(context['indices'])} test stimuli",flush=True)
-                self.seq2seq.load_state_dict(torch.load(path,map_location=next(self.seq2seq.parameters()).device,weights_only=True))
-                stages[stage] = interpretability.extract_neural_repr(self.seq2seq,self.recorder,loader,context,intervals)
+            for stage, path in model_files.items():
+                print(f"Neural representation {stage}: extracting {len(test_info['indices'])} test stimuli", flush=True)
+                self.seq2seq.load_state_dict(torch.load(path, map_location=next(self.seq2seq.parameters()).device, weights_only=True))
+                stages[stage] = interpretability.extract_neural_repr(self.seq2seq, self.recorder, dataloader, test_info, intervals)
         finally:
             # Restore the model and Python random state.
             self.seq2seq.load_state_dict(previous_weights)
             self.seq2seq.train(previous_mode)
             random.setstate(random_state)
         # Record the run archive and rebuild the shared analysis outputs.
-        architecture = 't2' if hasattr(self.seq2seq,'gaussian_upsample') else 't1'
-        self.recorder.record_neural_repr(context,stages,model_files,eval_epoch,architecture,report_file)
-        print("Neural representation: calculating regression and RSA from saved runs",flush=True)
-        utils.rebuild_neural_repr_report(self.recorder,report_file)
+        architecture = 't2' if hasattr(self.seq2seq, 'gaussian_upsample') else 't1'
+        self.recorder.record_neural_repr(test_info, stages, model_files, eval_epoch, architecture, report_file)
+        print("Neural representation: calculating regression and RSA from saved runs", flush=True)
+        groups, pending = self.recorder.load_neural_repr(report_file)
+        results = interpretability.analyze_neural_repr(groups)
+        # Record the regression and RSA result stores.
+        self.recorder.record_neural_regression(results)
+        self.recorder.record_neural_rsa(results)
+        # Write the score tables and shared HTML report.
+        report_root = os.path.splitext(report_file)[0]
+        utils.save_neural_repr_scores(self.recorder.neural_regression_store, report_root + '_regression.csv')
+        utils.save_neural_repr_scores(self.recorder.neural_rsa_store, report_root + '_rsa.csv')
+        utils.plot_neural_repr(results, report_file, pending)
         info = self.recorder.neural_repr_info
         print(f"Neural representation: initial/final models, {len(info['rows'])//2}/{info['test_items']} words before shared exclusions; {report_file}")

@@ -249,11 +249,13 @@ def audio(trial_num: str, audio_model: str, runs: range, resume_model_file: Opti
                 
                 print(" - Splitting dataset:")
                 train_data, valid_data, test_data = random_split(dataset, hp.audio_data_split_ratio)
+                eval_data = valid_data if hp.run_mode == "tuning" else test_data
 
                 print(" - Creating dataloader:")
                 train_dataloader = dataset.get_dataloader(train_data, hp.batch_size)
                 valid_dataloader = dataset.get_dataloader(valid_data, hp.batch_size)
                 test_dataloader = dataset.get_dataloader(test_data, hp.batch_size)
+                eval_dataloader = dataset.get_eval_dataloader(eval_data, hp.batch_size)
 
                 print(" - Initializing model:")
                 encoder_input_dim = hp.n_mels
@@ -319,18 +321,18 @@ def audio(trial_num: str, audio_model: str, runs: range, resume_model_file: Opti
                     rep.run(train_dataloader, test_dataloader, "test")
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_acous_repr(test_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acous_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
                 elif hp.run_mode == "tuning":
                     rep.run(train_dataloader, valid_dataloader, "valid")
                     rep.evaluate_attention(valid_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_acous_repr(valid_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acous_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
                 elif hp.run_mode == "inspection":
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_acous_repr(test_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acous_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
                 else:
-                    rep.evaluate_neural_repr(test_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_neural_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
 
 
 def run_experiment(

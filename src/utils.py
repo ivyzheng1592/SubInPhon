@@ -1035,17 +1035,17 @@ def plot_acous_vowel_distance(
 
 # Neural representation tables and plots
 
-def save_neural_repr_scores(data_store,save_file):
-    path=Path(save_file)
-    path.parent.mkdir(parents=True,exist_ok=True)
-    temporary_path=None
+def save_neural_repr_scores(data_store, save_file):
+    path = Path(save_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent,mode='w',newline='',encoding='utf-8',suffix='.csv',delete=False) as temporary:
-            temporary_path=Path(temporary.name)
-            writer=csv.writer(temporary)
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', newline='', encoding='utf-8', suffix='.csv', delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            writer = csv.writer(temporary)
             writer.writerow(data_store.keys())
             writer.writerows(zip(*data_store.values()))
-        os.replace(temporary_path,path)
+        os.replace(temporary_path, path)
     finally:
         if temporary_path is not None:temporary_path.unlink(missing_ok=True)
 
@@ -1214,28 +1214,28 @@ def _rsa_figure_html(figure, title, div_id, height):
 
 
 def _reference_specs():
-    within = ('underlying_backness','underlying_height','input_acoustics','target_acoustics')
-    acoustic = ('input_acoustics','target_acoustics')
-    features = ('underlying_backness','underlying_height')
-    return [('within_position',source+'_to_'+target,f'{source} vowel interval → {target} reference',within) for source in ('V1','V2') for target in ('V1','V2')]+[
-        ('cross_position',status,f'Across position · V1–{status} V2',features) for status in ('faithful','alternating')]+[
-        ('within_category',None,'Within phoneme category',acoustic)]+[
-        ('across_category',p,f'Across phoneme categories · {p}',features) for p in ('V1','V2')]
+    within = ('underlying_backness', 'underlying_height', 'input_acoustics', 'target_acoustics')
+    acoustic = ('input_acoustics', 'target_acoustics')
+    features = ('underlying_backness', 'underlying_height')
+    return [('within_position', source+'_to_'+target, f'{source} vowel interval → {target} reference', within) for source in ('V1', 'V2') for target in ('V1', 'V2')]+[
+        ('cross_position', status, f'Across position · V1–{status} V2', features) for status in ('faithful', 'alternating')]+[
+        ('within_category', None, 'Within phoneme category', acoustic)]+[
+        ('across_category', p, f'Across phoneme categories · {p}', features) for p in ('V1', 'V2')]
 
 
-def _reference_score(group,stage,family,position,name,reference,vowel=None):
+def _reference_score(group, stage, family, position, name, reference, vowel=None):
     scores = group['rsa'][stage]
     if family=='within_category':
         if vowel is None:return scores['within_category_average'][position][name][reference]
-        return scores[family][position][name].get(vowel,{}).get(reference,{'rho':None,'stimuli':0,'pairs':0,'words':0})
+        return scores[family][position][name].get(vowel, {}).get(reference, {'rho': None, 'stimuli': 0, 'pairs': 0, 'words': 0})
     return scores[family][position][name][reference]
 
 
-def _reference_stats(groups,stage,family,position,name,reference,vowel=None):
-    items = [(f"{g['info']['trial']} / run {g['info']['run']}",_reference_score(g,stage,family,position,name,reference,vowel)) for g in groups]
-    stats = _aggregate([(label,item['rho']) for label,item in items])
+def _reference_stats(groups, stage, family, position, name, reference, vowel=None):
+    items = [(f"{g['info']['trial']} / run {g['info']['run']}", _reference_score(g, stage, family, position, name, reference, vowel)) for g in groups]
+    stats = _aggregate([(label, item['rho']) for label, item in items])
     details = []
-    for label,item in items:
+    for label, item in items:
         text = f"{label}: {item['words']} words, {item['stimuli']} tokens, {item['pairs']} pairs"
         if 'vowels_used' in item:text += f", {item['vowels_used']}/{item['vowels_total']} vowels ({', '.join(item['vowels'])})"
         details.append(text)
@@ -1243,75 +1243,75 @@ def _reference_stats(groups,stage,family,position,name,reference,vowel=None):
     return stats
 
 
-def _reference_plots(groups,prefix):
+def _reference_plots(groups, prefix):
     plots = []
-    for family,position,title,references in _reference_specs():
-        panels = [(p,ref) for p in ('V1','V2_faithful','V2_alternating') for ref in references] if family=='within_category' else [(position,ref) for ref in references]
+    for family, position, title, references in _reference_specs():
+        panels = [(p, ref) for p in ('V1', 'V2_faithful', 'V2_alternating') for ref in references] if family=='within_category' else [(position, ref) for ref in references]
         rows = (len(panels)+1)//2
-        titles = [(p.replace('_',' ')+' · ' if family=='within_category' else '')+RSA_REFERENCES[ref] for p,ref in panels]
-        figure = make_subplots(rows=rows,cols=2,subplot_titles=titles,horizontal_spacing=.12,vertical_spacing=.2 if rows>1 else .1)
-        for panel,(p,reference) in enumerate(panels):
-            for stage,opacity in (('initial',.35),('final',1.0)):
-                for architecture,dash in (('t1','solid'),('t2','dash')):
-                    for condition,color in CONDITION_COLORS.items():
+        titles = [(p.replace('_', ' ')+' · ' if family=='within_category' else '')+RSA_REFERENCES[ref] for p, ref in panels]
+        figure = make_subplots(rows=rows, cols=2, subplot_titles=titles, horizontal_spacing=.12, vertical_spacing=.2 if rows>1 else .1)
+        for panel, (p, reference) in enumerate(panels):
+            for stage, opacity in (('initial', .35), ('final', 1.0)):
+                for architecture, dash in (('t1', 'solid'), ('t2', 'dash')):
+                    for condition, color in CONDITION_COLORS.items():
                         matched = [g for g in groups if g['info']['architecture']==architecture and g['info']['condition']==condition]
                         if not matched:continue
                         label = f'{condition} · {architecture.upper()} · {STAGES[stage]}'
                         if family=='within_category':
                             vowels = sorted({vowel for g in matched for vowel in g['rsa'][stage][family][p]['encoder_l2']})
                             for vowel in vowels:
-                                stats = [_reference_stats(matched,stage,family,p,name,reference,vowel) for name in RSA_REPRS]
-                                trace = _rsa_line(stats,f'/{vowel}/ · {label}',color,dash,False)
-                                trace.opacity=.2*opacity
-                                trace.legendgroup=label
-                                figure.add_trace(trace,row=panel//2+1,col=panel%2+1)
-                        stats = [_reference_stats(matched,stage,family,p,name,reference) for name in RSA_REPRS]
-                        trace = _rsa_line(stats,label+(' · vowel average' if family=='within_category' else ''),color,dash,panel==0)
-                        trace.opacity=opacity
-                        if family=='within_category':trace.line.width=3
-                        trace.legendgroup=label
-                        figure.add_trace(trace,row=panel//2+1,col=panel%2+1)
-        figure.update_yaxes(range=[-1.05,1.05],title_text='Spearman rho',tickvals=[-1,-.5,0,.5,1])
-        figure.update_xaxes(tickangle=-35,tickfont=dict(size=10),categoryorder='array',categoryarray=list(RSA_REPRS.values()))
+                                stats = [_reference_stats(matched, stage, family, p, name, reference, vowel) for name in RSA_REPRS]
+                                trace = _rsa_line(stats, f'/{vowel}/ · {label}', color, dash, False)
+                                trace.opacity = .2*opacity
+                                trace.legendgroup = label
+                                figure.add_trace(trace, row=panel//2+1, col=panel%2+1)
+                        stats = [_reference_stats(matched, stage, family, p, name, reference) for name in RSA_REPRS]
+                        trace = _rsa_line(stats, label+(' · vowel average' if family=='within_category' else ''), color, dash, panel==0)
+                        trace.opacity = opacity
+                        if family=='within_category':trace.line.width = 3
+                        trace.legendgroup = label
+                        figure.add_trace(trace, row=panel//2+1, col=panel%2+1)
+        figure.update_yaxes(range=[-1.05, 1.05], title_text='Spearman rho', tickvals=[-1, -.5, 0, .5, 1])
+        figure.update_xaxes(tickangle=-35, tickfont=dict(size=10), categoryorder='array', categoryarray=list(RSA_REPRS.values()))
         figure.update_layout(legend=dict(font=dict(size=10)))
-        plots.append(_plot_html(figure,f'{title} RSA',f'{prefix}{family}-{position or "all"}',height=1800 if rows==3 else 1250 if rows==2 else 850,top=190,legend_offset=40))
+        plots.append(_plot_html(figure, f'{title} RSA', f'{prefix}{family}-{position or "all"}', height=1800 if rows==3 else 1250 if rows==2 else 850, top=190, legend_offset=40))
     return plots
 
 
-def _rsa_line(stats,label,color,dash,legend):
-    return go.Scatter(x=list(RSA_REPRS.values()),y=[item['mean'] for item in stats],mode='lines+markers',
-                      name=label,legendgroup=label,showlegend=legend,line=dict(color=color,dash=dash),connectgaps=False,
-                      error_y=dict(type='data',array=[item['sd'] for item in stats],visible=True),
-                      customdata=[[item['runs'],item['total'],html.escape(item['details'])] for item in stats],
+def _rsa_line(stats, label, color, dash, legend):
+    return go.Scatter(x=list(RSA_REPRS.values()), y=[item['mean'] for item in stats], mode='lines+markers',
+                      name=label, legendgroup=label, showlegend=legend, line=dict(color=color, dash=dash), connectgaps=False,
+                      error_y=dict(type='data', array=[item['sd'] for item in stats], visible=True),
+                      customdata=[[item['runs'], item['total'], html.escape(item['details'])] for item in stats],
                       hovertemplate='%{x}<br>Mean rho: %{y:.3f}<br>Estimable runs: %{customdata[0]} / %{customdata[1]}<br>%{customdata[2]}<extra>%{fullData.name}</extra>')
 
 
-def _neural_plot(groups,pairs,prefix,stage):
-    rows = [(position,condition) for position in ('V1','V2') for condition in CONDITION_COLORS]
-    comparisons = [('t1','t1'),('t2','t2'),('t1','t2')]
-    titles = [f'{position} · {condition} · {left.upper()}–{right.upper()}' for position,condition in rows for left,right in comparisons]
-    figure = make_subplots(rows=4,cols=3,subplot_titles=titles,horizontal_spacing=.19,vertical_spacing=.17)
-    for row,(position,condition) in enumerate(rows,1):
-        for column,(left,right) in enumerate(comparisons,1):
-            means,hover = [],[]
+def _neural_plot(groups, pairs, prefix, stage):
+    rows = [(position, condition) for position in ('V1', 'V2') for condition in CONDITION_COLORS]
+    comparisons = [('t1', 't1'), ('t2', 't2'), ('t1', 't2')]
+    titles = [f'{position} · {condition} · {left.upper()}–{right.upper()}' for position, condition in rows for left, right in comparisons]
+    figure = make_subplots(rows=4, cols=3, subplot_titles=titles, horizontal_spacing=.19, vertical_spacing=.17)
+    for row, (position, condition) in enumerate(rows, 1):
+        for column, (left, right) in enumerate(comparisons, 1):
+            means, hover = [], []
             for first in RSA_REPRS:
                 values = []
                 for second in RSA_REPRS:
                     if left==right:
-                        items = [(f"{g['info']['trial']} / run {g['info']['run']}",g['rsa'][stage]['neural'][position][first][second])
+                        items = [(f"{g['info']['trial']} / run {g['info']['run']}", g['rsa'][stage]['neural'][position][first][second])
                                  for g in groups if g['info']['architecture']==left and g['info']['condition']==condition]
                     else:
-                        items = [(pair['label'],pair['scores'][stage][position][first][second]) for pair in pairs if pair['condition']==condition]
+                        items = [(pair['label'], pair['scores'][stage][position][first][second]) for pair in pairs if pair['condition']==condition]
                     values.append(_rsa_average(items))
                 means.append([item[0] for item in values]);hover.append([item[1] for item in values])
-            _rsa_heatmap(figure,means,hover,list(RSA_REPRS.values()),list(RSA_REPRS.values()),row,column)
-            figure.update_xaxes(tickfont=dict(size=8),tickangle=-70,title_text=f'{right.upper()} representation',title_font=dict(size=9),row=row,col=column)
-            figure.update_yaxes(tickfont=dict(size=8),title_text=f'{left.upper()} representation',title_font=dict(size=9),row=row,col=column)
+            _rsa_heatmap(figure, means, hover, list(RSA_REPRS.values()), list(RSA_REPRS.values()), row, column)
+            figure.update_xaxes(tickfont=dict(size=8), tickangle=-70, title_text=f'{right.upper()} representation', title_font=dict(size=9), row=row, col=column)
+            figure.update_yaxes(tickfont=dict(size=8), title_text=f'{left.upper()} representation', title_font=dict(size=9), row=row, col=column)
     figure.update_traces(textfont=dict(size=8))
-    return '<section>'+_rsa_figure_html(figure,f'Neural-to-neural RSA · {STAGES[stage]}',f'{prefix}{stage}-neural',2700)+'</section>'
+    return '<section>'+_rsa_figure_html(figure, f'Neural-to-neural RSA · {STAGES[stage]}', f'{prefix}{stage}-neural', 2700)+'</section>'
 
 
-def _rsa_section(groups,pairs,prefix,metric="euclidean"):
+def _rsa_section(groups, pairs, prefix, metric="euclidean"):
     intro = f"""<h2>RSA – {metric.capitalize()}</h2><p>Each representation and reference uses one joint token RDM: first all V1 tokens, then all V2 tokens in matched word order.
 The diagonal blocks contain within-position distances; the off-diagonal blocks contain cross-position distances.
 RSA represents five neural components plus model-generated postnet acoustics. References are underlying backness/height, input acoustics and gold target acoustics.
@@ -1330,23 +1330,21 @@ Condition colors and T1 solid/T2 dashed styles are shared with regression. Every
 Correlations use Spearman ranks over selected distance entries. At least three distance entries and nonconstant distances are required.
 Neural-to-neural RSA retains V1/V2 within-position comparisons in 6×6 heatmaps with before/after selectors.</p>
 <p>A word is included only when both vowel tokens and all required references/representations are valid across stages and matched models/conditions.
-Cosine additionally excludes zero vectors, checking encoder validity after concatenating directions. No pair is removed because its vowels share a word or phoneme category in cross-position RSA.</p>"""
+No pair is removed because its vowels share a word or phoneme category in cross-position RSA.</p>"""
     lines = [f"{g['info']['architecture']} / {g['info']['trial']} / {g['info']['condition']} / run {g['info']['run']}: {g['rsa_exclusions']['included_words']} included words; {g['rsa_exclusions']['direct_words']} invalid/incomplete words in this run; {g['rsa_exclusions']['excluded_words']} excluded after matching" for g in groups]
     intro += '<details><summary>Joint-token inclusion and exclusions</summary><pre>'+html.escape('\n'.join(lines) or 'None')+'</pre></details>'
-    plots = _reference_plots(groups,prefix)
-    plots.append(_stage_tabs({stage:_neural_plot(groups,pairs,prefix,stage) for stage in STAGES},f'{prefix}neural-'))
+    plots = _reference_plots(groups, prefix)
+    plots.append(_stage_tabs({stage: _neural_plot(groups, pairs, prefix, stage) for stage in STAGES}, f'{prefix}neural-'))
     return intro+''.join(plots)
 
 
 def plot_neural_repr(results, report_file, pending):
     """Write the shared regression and RSA HTML report."""
-    report_file=Path(report_file)
-    groups=results['groups']
-    raw_runs=results['raw_runs']
-    euclidean_groups=results['rsa_groups']['euclidean']
-    cosine_groups=results['rsa_groups']['cosine']
-    rsa_pairs=results['rsa_pairs']['euclidean']
-    cosine_pairs=results['rsa_pairs']['cosine']
+    report_file = Path(report_file)
+    groups = results['groups']
+    raw_runs = results['raw_runs']
+    euclidean_groups = results['rsa_groups']['euclidean']
+    rsa_pairs = results['rsa_pairs']['euclidean']
     settings = sorted({neural_repr_setting(group["info"]) for group in groups})
     options, sections = [], []
     for index, setting in enumerate(settings):
@@ -1359,8 +1357,6 @@ def plot_neural_repr(results, report_file, pending):
         timelines = _timeline_plots(selected, raw, f"setting-{index}-timeline-")
         pairs = [pair for pair in rsa_pairs if pair["setting"] == setting]
         euclidean = _rsa_section([g for g in euclidean_groups if neural_repr_setting(g['info'])==setting], pairs, f"setting-{index}-rsa-euclidean-")
-        cosine = _rsa_section([group for group in cosine_groups if neural_repr_setting(group['info']) == setting],
-                              [pair for pair in cosine_pairs if pair['setting'] == setting], f"setting-{index}-rsa-cosine-", 'cosine')
         rows, excluded = [], []
         for group in selected:
             info = group["info"]
@@ -1382,7 +1378,6 @@ def plot_neural_repr(results, report_file, pending):
                         f'<div data-analysis="vowels">{plots}</div>'
                         f'<div data-analysis="timeline" hidden>{timelines}</div>'
                         f'<div data-analysis="rsa-euclidean" hidden>{euclidean}</div>'
-                        f'<div data-analysis="rsa-cosine" hidden>{cosine}</div>'
                         f'{table}'
                         '<details><summary>Excluded words</summary><pre>'
                         + html.escape("\n".join(excluded) or "None") + "</pre></details></article>")
@@ -1399,7 +1394,7 @@ pre{white-space:pre-wrap}.table{overflow-x:auto}
 <label>Analysis setting <select id="analysis-setting">__OPTIONS__</select></label>
 <label>Analysis <select id="analysis-type"><option value="vowels">Vowel-interval regression</option>
 <option value="timeline">Word-timeline regression</option>
-<option value="rsa-euclidean">RSA – Euclidean</option><option value="rsa-cosine">RSA – Cosine</option></select></label>
+<option value="rsa-euclidean">RSA – Euclidean</option></select></label>
 <details open><summary>Analysis notes</summary>
 <p><strong>Models and representations.</strong> Analyses use test-set stimuli evaluated without text or audio teacher forcing at epoch −1 and the final training epoch.
 The five neural representations are encoder layer 2 with forward/backward outputs concatenated, decoder attention context, decoder LSTM hidden output,
@@ -1416,7 +1411,7 @@ Acoustic sequences exclude padding and are interpolated to 21 normalized positio
 Gray grid lines mark schematic phoneme slots rather than measured acoustic boundaries.
 Each figure has five representation rows and six columns: backness [raw input, V1, V2], then height [raw input, V1, V2].
 Raw-input curves use solid V1 and dashed V2 gray lines. Each figure has its own before/after-training selection; shading shows ±1 sample SD across runs.</p>
-<p><strong>RSA measures.</strong> The Euclidean and cosine pages compare token-pair distances using Spearman correlation.
+<p><strong>RSA measures.</strong> The RSA page compares Euclidean token-pair distances using Spearman correlation.
 Joint token RDMs order all V1 tokens first and all V2 tokens second, in matched word order.
 References encode underlying backness, underlying height, input acoustics and gold target acoustics.
 Feature distances are 0 for matching values and 1 for different values. Acoustic references use mean dB mel spectra over the corresponding vowel intervals.</p>
@@ -1439,8 +1434,8 @@ Heatmap cells show run-averaged correlations to two decimal places and retain in
 Scores are averaged across runs separately for each model, condition, setting and selected stage; conditions are never averaged together.
 Regression error bars show ±1 sample SD when at least two run scores are available. Missing scores are blank.
 Language/property/direction settings are separate, and corresponding runs use matched stimuli and classifier folds.
-Segmentation errors or invalid vectors exclude affected words from matching comparisons. RSA requires both vowel tokens of a word to be valid across required representations, references and stages;
-cosine additionally excludes zero vectors, checking encoder validity after concatenating directions. Inclusion and exclusion counts are reported.</p></details>
+Segmentation errors or invalid vectors exclude affected words from matching comparisons. RSA requires both vowel tokens of a word to be valid across required representations, references and stages.
+Zero vectors are included. Inclusion and exclusion counts are reported.</p></details>
 <script>__PLOTLY__</script>__SECTIONS__
 <script>function selectAnalysis(){
  const setting=document.getElementById('analysis-setting').value,type=document.getElementById('analysis-type').value;
@@ -1465,12 +1460,12 @@ def rebuild_neural_repr_report(recorder, report_file) -> None:
     """Recalculate saved-vector analyses and write the shared CSVs and HTML."""
     report_file = Path(report_file).resolve()
     # Load archived vectors and calculate regression and RSA scores.
-    groups,pending = recorder.load_neural_repr(report_file)
+    groups, pending = recorder.load_neural_repr(report_file)
     results = analyze_neural_repr(groups)
     # Record separate column stores for regression and RSA.
     recorder.record_neural_regression(results)
     recorder.record_neural_rsa(results)
     # Replace the score tables and shared HTML report.
-    save_neural_repr_scores(recorder.neural_regression_store,report_file.with_name(report_file.stem+'_regression.csv'))
-    save_neural_repr_scores(recorder.neural_rsa_store,report_file.with_name(report_file.stem+'_rsa.csv'))
-    plot_neural_repr(results,report_file,pending)
+    save_neural_repr_scores(recorder.neural_regression_store, report_file.with_name(report_file.stem+'_regression.csv'))
+    save_neural_repr_scores(recorder.neural_rsa_store, report_file.with_name(report_file.stem+'_rsa.csv'))
+    plot_neural_repr(results, report_file, pending)

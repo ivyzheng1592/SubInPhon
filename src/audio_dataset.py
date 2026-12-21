@@ -218,7 +218,7 @@ class AudioDataset(Dataset):
             dataset=dataset,
             batch_size=batch_size,
             shuffle=False,
-            collate_fn=self._get_collate_fn(batch_size,eval_mode=True),
+            collate_fn=self._get_collate_fn(batch_size, eval_mode=True),
             drop_last=False,
             generator=torch.Generator().manual_seed(hp.base_seed),
         )

@@ -35,4 +35,3 @@ example,backness,l2r,example_t1,0,t1,disharmony,final,within_position,encoder_l2
 example,backness,l2r,example_t1,0,t1,harmony,initial,within_position,encoder_l2,,,,euclidean,V1,V1,,underlying_backness,,0.0035427448672774604
 example,backness,l2r,example_t2,0,t2,disharmony,initial,within_position,encoder_l2,,,,euclidean,V1,V1,,underlying_backness,,0.0035427448672774604
 example,backness,l2r,example_t2,0,t2,disharmony,initial,neural_to_neural,encoder_l2,t2,example_t2,encoder_l2,euclidean,V1,V1,,,,0.9999999999999998
-example,backness,l2r,example_t1,0,t1,disharmony,initial,within_position,encoder_l2,,,,cosine,V1,V1,,underlying_backness,,0.01767280716756408
