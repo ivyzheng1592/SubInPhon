@@ -284,32 +284,11 @@ def audio(trial_num: str, audio_model: str, runs: range, resume_model_file: Opti
                     )
 
                 print(" - Preparing data recorder:")
-                modality_suffix = f"aud_{audio_model}"
-                if hp.run_mode == "interpretability":
-                    # Check before the recorder creates the model directory.
-                    result_root = "_".join(part for part in [hp.lang_name, hp.property, modality_suffix] if part)
-                    run_tail = f"{directionality}_{condition}_run{run_num}_model_files"
-                    model_dir = os.path.join(
-                        "output", f"{trial_num}_{result_root}", f"{result_root}_model_files",
-                        f"{result_root}_{run_tail}",
-                    )
-                    if not os.path.exists(model_dir):
-                        legacy_root = "_".join(part for part in [hp.lang_name, hp.property, "aud"] if part)
-                        legacy_dir = os.path.join(
-                            "output", f"{trial_num}_{legacy_root}", f"{legacy_root}_model_files",
-                            f"{legacy_root}_{run_tail}",
-                        )
-                        if not os.path.isdir(legacy_dir):
-                            raise FileNotFoundError(
-                                f"No interpretability checkpoint directory at {model_dir} or {legacy_dir}"
-                            )
-                        modality_suffix = "aud"
-                        print(f"Interpretability: using legacy checkpoint directory {legacy_dir}")
                 recorder = AudioRecorder(
                     dataset,
                     trial_num,
                     language,
-                    modality_suffix,
+                    f"aud_{audio_model}",
                     directionality,
                     condition,
                     run_num,
@@ -321,18 +300,18 @@ def audio(trial_num: str, audio_model: str, runs: range, resume_model_file: Opti
                     rep.run(train_dataloader, test_dataloader, "test")
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_acous_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acoustic_representation(eval_dataloader, eval_epoch=hp.n_epochs - 1)
                 elif hp.run_mode == "tuning":
                     rep.run(train_dataloader, valid_dataloader, "valid")
                     rep.evaluate_attention(valid_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_acous_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acoustic_representation(eval_dataloader, eval_epoch=hp.n_epochs - 1)
                 elif hp.run_mode == "inspection":
                     rep.evaluate_attention(test_dataloader, eval_epoch=hp.n_epochs - 1)
                     rep.evaluate_embedding()
-                    rep.evaluate_acous_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_acoustic_representation(eval_dataloader, eval_epoch=hp.n_epochs - 1)
                 else:
-                    rep.evaluate_neural_repr(eval_dataloader, eval_epoch=hp.n_epochs - 1)
+                    rep.evaluate_neural_representation(eval_dataloader, eval_epoch=hp.n_epochs - 1)
 
 
 def run_experiment(

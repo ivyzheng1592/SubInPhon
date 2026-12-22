@@ -24,7 +24,7 @@ When {property} is empty, that segment is omitted from file names.
             - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_att_plots"
                 - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_epoch" + {epoch} + "_" + {src} + "_" + {trg} + ".png"
                 - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_epoch" + {epoch} + "_" + {src} + "_" + {trg} + "_txt.png"
-                - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_epoch" + {epoch} + "_" + {src} + "_" + {trg} + "_aud.png"
+                - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_epoch" + {epoch} + "_" + {src} + "_" + {trg} + "_" + {modality} + ".png"
         - {lang_name} + "_{property}_" + {modality} + "_embed_plots"
             - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_embed.html"
             - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_epoch" + {epoch} + "_embed.csv"
@@ -32,7 +32,7 @@ When {property} is empty, that segment is omitted from file names.
         - {lang_name} + "_{property}_" + {modality} + "_acous_repr_plots"
             - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_acous_repr.html"
             - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_acous_repr.csv"
-            - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_predicted_acous_repr.png"
+            - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_pred_acous_repr.png"
             - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_acous_vowel_distance.html"
             - {lang_name} + "_{property}_" + {modality} + "_" + {directionality} + "_" + {condition} + "_run" + {run_num} + "_acous_vowel_distance.csv"
 """
@@ -87,9 +87,6 @@ base_seed = 1234  # 1234 for first five runs, 2345 for next five runs
 # Audio data root
 audio_root = "/mnt/data/Projects/SubInPhon/audio"
 
-# Neural representation evaluation
-neural_repr_report = "output/audio_neural_repr.html"  # shared report for all trials and both audio architectures
-
 # Experiment settings
 lang_name = "EnglishBH_shortened"
 # Property options: "nonidentical," where identical surface vowels are avoided
@@ -101,3 +98,10 @@ run_mode = "train and evaluate"
 # Prediction logging mode options: "vowel_only_error", "consonant_vowel_error", "all_correct_syll"
 pred_log = "vowel_only_error"
 device = "cuda"
+
+# Neural representation analysis
+acous_steps = 21
+lp_reprs = ("encoder", "decoder_context", "decoder", "synthesizer_context", "synthesizer")
+rsa_reprs = (*lp_reprs, "output_acoustics")
+target_features = ("V1_backness", "V1_height", "V2_backness", "V2_height")
+model_stages = ("initial", "final")

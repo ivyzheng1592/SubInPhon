@@ -27,10 +27,10 @@ def zip_csv_files(root_folder: Path, zip_path: Path) -> int:
 def main() -> None:
     # Set the folder containing the CSV files to archive.
     root_folder = Path(
-        "/home/ldlmdl/Documents/SubInPhon/results/202606251603_EnglishBH_shortened_aud/EnglishBH_shortened_acous_repr_plots"
+        "/home/ldlmdl/Documents/SubInPhon/results/202606251603_EnglishBH_shortened_aud_t2/EnglishBH_shortened_aud_t2_acous_repr_plots"
     )
     # Set the output zip file path.
-    zip_path = root_folder / "EnglishBH_shortened_aud_l2r_acous_repr_53-3_t2.zip"
+    zip_path = root_folder / "EnglishBH_shortened_aud_t2_l2r_acous_repr_53-3.zip"
 
     print(f"Reading CSV files from: {root_folder}")
     zip_csv_files(root_folder, zip_path)

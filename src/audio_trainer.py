@@ -300,7 +300,7 @@ class AudioTrainer:
                 )
                 aud_att_plot = os.path.join(
                     self.recorder.att_plot_dir,
-                    self.recorder.run_root + "_epoch" + str(eval_epoch) + "_" + ur_string + "_" + pred_sr_string + "_aud.png"
+                    self.recorder.run_root + "_epoch" + str(eval_epoch) + "_" + ur_string + "_" + pred_sr_string + "_" + self.recorder.modality + ".png"
                 )
                 utils.plot_aud_att(ur_spec, pred_sr_list, pred_sr_spec, txt_att, aud_att,
                                    txt_att_plot, aud_att_plot)
@@ -337,7 +337,7 @@ class AudioTrainer:
         utils.plot_embed_updated(phone_spaces, focus, self.recorder.embed_plot)
         print(f"Run {self.recorder.run_num} embedding plots and files are saved for investigation")
 
-    def evaluate_acous_repr(
+    def evaluate_acoustic_representation(
         self,
         dataloader: Any,
         eval_epoch: int = hp.n_epochs - 1,
@@ -412,50 +412,61 @@ class AudioTrainer:
             f"{acous_distance_item_count} items in plot_acous_vowel_distance)"
         )
 
-    def evaluate_neural_repr(
+    def evaluate_neural_representation(
         self,
         dataloader: Any,
         eval_epoch: int = hp.n_epochs - 1,
-        report_file: str = hp.neural_repr_report,
     ) -> None:
-        # Set the final and initial model file paths.
-        final_file = os.path.join(
-            self.recorder.model_dir,
-            self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth"
-        )
+        # Set the initial and final model file paths.
         initial_file = os.path.join(
             self.recorder.model_dir,
             self.recorder.run_root + "_epoch-1_seq2seq.pth"
         )
-        model_files = dict(final=final_file, initial=initial_file)
+        final_file = os.path.join(
+            self.recorder.model_dir,
+            self.recorder.run_root + "_epoch" + str(eval_epoch) + "_seq2seq.pth"
+        )
+        model_files = dict(initial=initial_file, final=final_file)
 
-        # Prepare stimulus identities, underlying labels and classification folds.
-        test_info = interpretability.prepare_neural_repr(self.recorder, dataloader.dataset)
+        # Prepare stimulus identities, underlying labels and linear probing folds.
+        eval_data = interpretability.prepare_eval_data(self.recorder, dataloader.dataset)
 
         # Extract representations from each saved model.
         self.seq2seq.eval()
-        stages, intervals = {}, {}
+        repr_data, intervals = {}, {}
 
-        for stage, path in model_files.items():
-            print(f"Neural representation {stage}: extracting {len(test_info['indices'])} test stimuli", flush=True)
-            self.seq2seq.load_state_dict(torch.load(path, map_location=next(self.seq2seq.parameters()).device, weights_only=True))
-            stages[stage] = interpretability.extract_neural_repr(self.seq2seq, self.recorder, dataloader, test_info, intervals)
+        for model_stage, path in model_files.items():
+            print(
+                f"Neural representation {model_stage}: "
+                f"extracting {len(eval_data['indices'])} test stimuli",
+                flush=True,
+            )
+            self.seq2seq.load_state_dict(torch.load(path,
+                map_location=next(self.seq2seq.parameters()).device, weights_only=True))
+            repr_data[model_stage] = interpretability.extract_neural_repr(self.seq2seq, self.recorder,
+                dataloader, eval_data, intervals)
 
         # Record the run archive and rebuild the shared analysis outputs.
         architecture = 't2' if hasattr(self.seq2seq, 'gaussian_upsample') else 't1'
-        self.recorder.record_neural_repr(test_info, stages, model_files, eval_epoch, architecture, report_file)
-        print("Neural representation: calculating regression and RSA from saved runs", flush=True)
-        groups, pending = self.recorder.load_neural_repr(report_file)
-        results = interpretability.analyze_neural_repr(groups)
+        self.recorder.record_neural_repr(architecture, eval_epoch, eval_data, repr_data)
+        print(
+            "Neural representation: calculating linear probing and RSA from saved runs",
+            flush=True,
+        )
+        run_data = self.recorder.load_neural_repr()
+        analysis_results = interpretability.analyze_neural_repr(run_data)
 
-        # Record the regression and RSA result stores.
-        self.recorder.record_neural_regression(results)
-        self.recorder.record_neural_rsa(results)
+        # Record the linear probing and RSA result stores.
+        self.recorder.record_neural_lp(analysis_results)
+        self.recorder.record_neural_rsa(analysis_results)
 
         # Write the score tables and shared HTML report.
-        report_root = os.path.splitext(report_file)[0]
-        utils.save_neural_repr_scores(self.recorder.neural_regression_store, report_root + '_regression.csv')
-        utils.save_neural_repr_scores(self.recorder.neural_rsa_store, report_root + '_rsa.csv')
-        utils.plot_neural_repr(results, report_file, pending)
-        info = self.recorder.neural_repr_info
-        print(f"Neural representation: initial/final models, {len(info['rows'])//2}/{info['test_items']} words before shared exclusions; {report_file}")
+        utils.save_neural_repr_scores(self.recorder.neural_lp_store, self.recorder.neural_lp_file)
+        utils.save_neural_repr_scores(self.recorder.neural_rsa_store, self.recorder.neural_rsa_file)
+        utils.plot_neural_repr(analysis_results, self.recorder.neural_repr_report)
+        metadata = self.recorder.neural_repr_metadata
+        print(
+            f"Neural representation: initial/final models, "
+            f"{len(metadata['vowel_tokens']) // 2}/{len(metadata['input_words'])} "
+            f"words before shared exclusions; {self.recorder.neural_repr_report}"
+        )
