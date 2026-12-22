@@ -243,6 +243,9 @@ class GaussianUpsampling(nn.Module):
         
         # Set invalid slots to negative infinity.
         log_weights = log_weights.masked_fill(~selected_mask, -torch.inf)
+        # Set all log weights to zero for words without selected phonemes.
+        has_phonemes = selected_slots.any(dim=0, keepdim=True).unsqueeze(-1)
+        log_weights = log_weights.masked_fill(~has_phonemes, 0.0)
         # Normalize across text slots and zero invalid weights.
         weights = torch.softmax(log_weights, dim=0) * selected_mask.to(input.dtype)
         # weights = [txt_len, batch_size, aud_trg_len]
